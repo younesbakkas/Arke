@@ -306,6 +306,7 @@ impl Item {
             Self::NewTab(NewTabAction::CurrentFolder) => t!("settings.new_tab_here"),
             Self::Start(StartLocation::HomePage) => t!("home.title"),
             Self::Start(StartLocation::Home) => t!("settings.start_home"),
+            Self::Start(StartLocation::ThisPc) => t!("sidebar.this_pc"),
             Self::Start(StartLocation::LastFolder) => t!("settings.start_last"),
             Self::Start(StartLocation::LastSession) => t!("settings.start_session"),
             Self::NavScope(NavScope::AcrossTabs) => t!("settings.nav_scope_across"),

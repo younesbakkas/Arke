@@ -445,26 +445,46 @@ fn show_in_tab(
 /// started like Arke itself.
 pub(crate) fn open_fresh(cx: &mut App, services: &Services, received: Instant) -> bool {
     if let Some(host) = tab_host(cx) {
-        let target = {
+        let fresh = {
             let store = settings::SettingsStore::global(cx).read(cx);
             let last = store.state.get().recent.first().cloned();
             fresh_tab(store.settings.start_location, last, home_folder())
         };
-        if show_in_tab(cx, host, target, Vec::new(), None) {
-            return true;
+        match fresh {
+            None => {
+                let shown = host.update(cx, |workspace, window, cx| {
+                    workspace.open_this_pc_tab(window, cx);
+                    bring_to_front(window, None);
+                });
+                if shown.is_ok() {
+                    cx.activate(true);
+                    return true;
+                }
+            }
+            Some(target) => {
+                if show_in_tab(cx, host, target, Vec::new(), None) {
+                    return true;
+                }
+            }
         }
     }
     open_in_front(cx, services, None, None, received, received)
 }
 
 /// What a tab opened with no folder shows, after "New windows open to": the last tabs are open
-/// already, so that one shows Home, as a second window does (#178).
-fn fresh_tab(start: settings::StartLocation, last: Option<PathBuf>, home: PathBuf) -> Target {
+/// already, so that one shows Home, as a second window does (#178). `None`: This PC, which is no
+/// takeover target and opens as its own page ([`Workspace::open_this_pc_tab`]).
+fn fresh_tab(
+    start: settings::StartLocation,
+    last: Option<PathBuf>,
+    home: PathBuf,
+) -> Option<Target> {
     use settings::StartLocation;
     match start {
-        StartLocation::HomePage | StartLocation::LastSession => Target::Home,
-        StartLocation::Home => Target::Folder(home),
-        StartLocation::LastFolder => Target::Folder(last.unwrap_or(home)),
+        StartLocation::ThisPc => None,
+        StartLocation::HomePage | StartLocation::LastSession => Some(Target::Home),
+        StartLocation::Home => Some(Target::Folder(home)),
+        StartLocation::LastFolder => Some(Target::Folder(last.unwrap_or(home))),
     }
 }
 
@@ -749,23 +769,28 @@ mod tests {
         let last = Some(PathBuf::from(r"C:\last"));
         assert_eq!(
             fresh_tab(StartLocation::HomePage, last.clone(), home()),
-            Target::Home
+            Some(Target::Home)
         );
         assert_eq!(
             fresh_tab(StartLocation::LastSession, last.clone(), home()),
-            Target::Home
+            Some(Target::Home)
         );
         assert_eq!(
             fresh_tab(StartLocation::Home, last.clone(), home()),
-            Target::Folder(home())
+            Some(Target::Folder(home()))
         );
         assert_eq!(
             fresh_tab(StartLocation::LastFolder, last, home()),
-            Target::Folder(PathBuf::from(r"C:\last"))
+            Some(Target::Folder(PathBuf::from(r"C:\last")))
         );
         assert_eq!(
             fresh_tab(StartLocation::LastFolder, None, home()),
-            Target::Folder(home())
+            Some(Target::Folder(home()))
+        );
+        assert_eq!(
+            fresh_tab(StartLocation::ThisPc, None, home()),
+            None,
+            "This PC opens as its own page"
         );
     }
 }

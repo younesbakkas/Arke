@@ -292,7 +292,7 @@ impl Workspace {
     }
 
     /// Ctrl+T (and the New tab buttons) set to This PC: always a new tab on This PC.
-    pub(super) fn open_this_pc_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_this_pc_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_this_pc_fresh(true, true, window, cx);
     }
 

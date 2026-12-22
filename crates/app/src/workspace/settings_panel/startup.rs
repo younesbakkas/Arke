@@ -82,6 +82,7 @@ pub(super) fn keep_running(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Any
 pub(super) fn start_options(home: bool) -> Vec<(StartLocation, Cow<'static, str>)> {
     let mut options = vec![
         (StartLocation::Home, t!("settings.start_home")),
+        (StartLocation::ThisPc, t!("sidebar.this_pc")),
         (StartLocation::LastFolder, t!("settings.start_last")),
         (StartLocation::LastSession, t!("settings.start_session")),
     ];

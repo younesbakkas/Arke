@@ -235,6 +235,9 @@ impl Workspace {
         match start {
             crate::settings::StartLocation::Home => {}
             crate::settings::StartLocation::HomePage => self.open_home_as(false, true, window, cx),
+            crate::settings::StartLocation::ThisPc => {
+                self.open_this_pc_fresh(false, true, window, cx);
+            }
             crate::settings::StartLocation::LastFolder => {
                 if let Some(last) = store.last_session_folder.clone() {
                     self.active_view()

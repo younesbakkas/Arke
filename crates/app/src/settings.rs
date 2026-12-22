@@ -440,6 +440,8 @@ pub(crate) enum StartLocation {
     LastSession,
     /// Home page (recent files, drives, network locations).
     HomePage,
+    /// This PC page (user folder, drives, network locations).
+    ThisPc,
 }
 
 /// A saved tab: the folder of each of its one or two panes.
