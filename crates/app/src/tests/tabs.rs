@@ -3466,6 +3466,18 @@ fn ctrl_t_does_what_settings_say(cx: &mut TestAppContext) {
         assert_eq!(ws.active, 2);
     });
     assert_eq!(shown_page(cx), Some(home));
+
+    // A new tab on This PC.
+    change(cx, |s| s.new_tab = NewTabAction::ThisPc);
+    cx.simulate_keystrokes("ctrl-t");
+    cx.run_until_parked();
+    let this_pc = t!("sidebar.this_pc").into_owned();
+    ws.update(cx, |ws, _| {
+        assert!(ws.palette.open.is_none());
+        assert_eq!(ws.tab_views().count(), 4);
+        assert_eq!(ws.active, 3);
+    });
+    assert_eq!(shown_page(cx), Some(this_pc));
 }
 
 /// The window's title follows the active tab, also back to a tab that had the title before

@@ -49,6 +49,10 @@ fn window_and_shell(
         fs.insert_dir(p(name), Vec::new());
     }
     let shell = Arc::new(FakeShell::default());
+    cx.update(|cx| {
+        crate::settings::SettingsStore::global(cx)
+            .update(cx, |s, cx| s.update(|st| st.sidebar_tree = true, cx));
+    });
     let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), r"C:\w");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(r"C:\w"));

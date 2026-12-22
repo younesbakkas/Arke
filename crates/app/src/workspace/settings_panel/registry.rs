@@ -1066,6 +1066,14 @@ pub(super) static ROWS: &[Row] = &[
     .holds(on_off!(sidebar_peek)),
     Row::new(
         (P::SidebarHome, G::Sidebar, 20),
+        "sidebar-tree",
+        "settings.sidebar_tree",
+        tabs_sidebar::sidebar_tree,
+    )
+    .words(&["folders", "subfolders", "tree", "expand"])
+    .holds(on_off!(sidebar_tree)),
+    Row::new(
+        (P::SidebarHome, G::Sidebar, 30),
         "sidebar-follow",
         "settings.sidebar_follow",
         tabs_sidebar::sidebar_follow,

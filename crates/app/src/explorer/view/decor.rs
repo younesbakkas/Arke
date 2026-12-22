@@ -29,8 +29,8 @@ use super::super::cloud::States;
 use super::super::details::{link_arrow, with_link_badge};
 use super::super::ops::CutMarks;
 use super::cells::{
-    entry_icon, file_icon, folder_with_pictures, known_folder_icon, known_glyph, lists_shares,
-    own_visual, with_app_badge,
+    StatusBadge, entry_icon, file_icon, folder_with_pictures, known_folder_icon, known_glyph,
+    lists_shares, own_visual, status_badge_icon, status_cell, with_app_badge,
 };
 use super::name_text::NameText;
 use crate::assets::Icon;
@@ -51,6 +51,9 @@ pub(in crate::explorer) struct Marks {
     /// The icons of the apps that open them ([`Explorer::badges_for`]); none where the icons are
     /// too small to carry one.
     pub(in crate::explorer) apps: Vec<Option<Arc<RenderImage>>>,
+    /// Their shell status overlays ([`Explorer::overlays_for`]): version control or sync
+    /// status with the source that reported it, once loaded.
+    pub(in crate::explorer) overlays: Vec<Option<StatusBadge>>,
     /// What the symbolic links to files among them lead to ([`Explorer::link_targets`]).
     pub(in crate::explorer) targets: Vec<Option<Entry>>,
     /// Which of them are known folders ([`Explorer::known_folders`]).
@@ -137,6 +140,7 @@ pub(in crate::explorer) struct Decoration {
     /// instead (#1660): then it gets the arrow too ([`Self::shows_target`]).
     shortcut: bool,
     app: Option<Arc<RenderImage>>,
+    overlay: Option<StatusBadge>,
     cloud: Option<CloudStatus>,
     locked: bool,
     hidden: bool,
@@ -156,12 +160,17 @@ impl Explorer {
         icon: Pixels,
         cx: &mut Context<Self>,
     ) -> Marks {
+        let here_dir = self.current_path().map(Path::to_path_buf);
+        let overlays = here_dir.as_deref().map_or_else(Vec::new, |dir| {
+            self.overlays_for(dir, entries, items.clone(), cx)
+        });
         let apps = self.badges_for(entries, items.clone(), &images, icon, cx);
         let here = self.current_path();
         Marks {
             shares: lists_shares(here),
             images,
             apps,
+            overlays,
             targets: self.link_targets(here, entries, items.clone(), cx),
             known: self.known_folders(here, entries, items, cx),
             cut: self.cut_flags(names, cx),
@@ -195,8 +204,10 @@ impl Explorer {
         // "Search in this folder" looks in another folder than the one shown, and a search of the
         // whole PC has no root: no hit of theirs was scanned.
         let here = self.current_path() == Some(root);
+        let overlays = self.overlays_for(root, hits, 0..hits.len(), cx);
         Marks {
             images: self.hit_icons(root, hits, cx),
+            overlays,
             targets: self.link_targets(Some(root), hits, 0..hits.len(), cx),
             known: self.known_folders(Some(root), hits, 0..hits.len(), cx),
             cut: self.hits_cut(root, hits, cx),
@@ -301,6 +312,7 @@ impl Explorer {
             link: entry.is_link(),
             shortcut: entry.extension() == "lnk",
             app: marks.apps.get(k).cloned().flatten(),
+            overlay: marks.overlays.get(k).cloned().flatten(),
             cloud: marks.cloud.of(entry),
             locked: marks.locked.get(k).copied().unwrap_or(false),
             hidden: entry.dimmed(),
@@ -554,6 +566,55 @@ impl Decoration {
                 .bg(theme::overlay())
                 .shadow(theme::elev_tooltip()),
         )
+    }
+
+    /// The Status column's cell: the shell's status badge and the source it reports on, empty
+    /// when the item has none.
+    pub(in crate::explorer) fn status_cell(&self, width: Pixels) -> AnyElement {
+        #[cfg(test)]
+        if self.overlay.is_some() {
+            self.drew("status overlay");
+        }
+        status_cell(self.overlay.as_ref(), width)
+    }
+
+    /// The shell's status badge where the Status column isn't drawn (the List view, search
+    /// results, the column view): the badge picture, hover naming its source.
+    pub(in crate::explorer) fn status_badge(&self, ix: usize) -> Option<Stateful<Div>> {
+        let badge = self.overlay.as_ref()?;
+        let tip = t!("col.sync_status_tip", source = badge.source.as_ref()).into_owned();
+        Some(
+            div()
+                .debug_selector(|| "status-badge".to_owned())
+                .id(("status-badge", ix))
+                .flex_none()
+                .tooltip(crate::workspace::tooltip(tip))
+                .child(status_badge_icon(badge)),
+        )
+    }
+
+    /// [`Self::status_badge`] on a tile's corner, on a small round surface of its own, as
+    /// [`Self::state_on_tile`].
+    pub(in crate::explorer) fn status_on_tile(&self, ix: usize) -> Option<Stateful<Div>> {
+        Some(
+            self.status_badge(ix)?
+                .size(theme::s_20())
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme::R_FULL)
+                .bg(theme::overlay())
+                .shadow(theme::elev_tooltip()),
+        )
+    }
+
+    /// The source the shell's status overlay reports on, for the Status column's screen-reader
+    /// text: empty when the item has none.
+    pub(in crate::explorer) fn status_text(&self) -> Option<String> {
+        self.overlay
+            .as_ref()
+            .filter(|badge| !badge.source.is_empty())
+            .map(|badge| badge.source.to_string())
     }
 }
 

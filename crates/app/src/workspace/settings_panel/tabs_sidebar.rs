@@ -74,13 +74,14 @@ fn opens_home(home: bool, name: Cow<'static, str>) -> Cow<'static, str> {
 }
 
 /// What Ctrl+T does (#90). `home`: there is a Home.
-pub(super) fn new_tab_options(home: bool) -> [(NewTabAction, Cow<'static, str>); 3] {
+pub(super) fn new_tab_options(home: bool) -> [(NewTabAction, Cow<'static, str>); 4] {
     [
         (NewTabAction::GoToFolder, t!("settings.new_tab_box")),
         (
             NewTabAction::Home,
             opens_home(home, t!("settings.new_tab_home")),
         ),
+        (NewTabAction::ThisPc, t!("settings.new_tab_this_pc")),
         (NewTabAction::CurrentFolder, t!("settings.new_tab_here")),
     ]
 }
@@ -139,12 +140,27 @@ pub(super) fn sidebar_peek(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyE
 }
 
 pub(super) fn sidebar_follow(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    needs(
+        p.s.sidebar_tree,
+        card(
+            Icon::Subfolders,
+            t!("settings.sidebar_follow"),
+            None,
+            switch("sidebar-follow", p.s.sidebar_follow, |st| {
+                st.sidebar_follow = !st.sidebar_follow;
+            }),
+        ),
+    )
+}
+
+/// Whether folders in the sidebar can be expanded to show their subfolders.
+pub(super) fn sidebar_tree(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
     card(
         Icon::Subfolders,
-        t!("settings.sidebar_follow"),
-        None,
-        switch("sidebar-follow", p.s.sidebar_follow, |st| {
-            st.sidebar_follow = !st.sidebar_follow;
+        t!("settings.sidebar_tree"),
+        Some(t!("settings.sidebar_tree_desc")),
+        switch("sidebar-tree", p.s.sidebar_tree, |st| {
+            st.sidebar_tree = !st.sidebar_tree;
         }),
     )
 }

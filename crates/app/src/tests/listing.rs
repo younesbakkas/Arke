@@ -1619,6 +1619,7 @@ fn narrow_window_scrolls_columns_and_squeezes_the_preview(cx: &mut TestAppContex
             super::tests_columns::header_read(cx),
             super::tests_columns::header_names(&[
                 crate::prefs::Col::Name,
+                crate::prefs::Col::Status,
                 crate::prefs::Col::Modified,
                 crate::prefs::Col::Type,
                 crate::prefs::Col::Size

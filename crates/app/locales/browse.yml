@@ -2819,6 +2819,38 @@ col.link_target:
   it: Destinazione del collegamento
   pl: Cel łącza
   uk: Ціль посилання
+col.sync_status:
+  en: Sync status
+  zh-TW: 同步狀態
+  zh-CN: 同步状态
+  de: Synchronisierungsstatus
+  es: Estado de sincronización
+  pt-BR: Status de sincronização
+  ja: 同期状態
+  ru: "Статус синхронизации"
+  fr: "Statut synchro"
+  ko: "동기화 상태"
+  th: "สถานะการซิงค์"
+  vi: Trạng thái đồng bộ
+  it: Stato di sincronizzazione
+  pl: Status synchronizacji
+  uk: Статус синхронізації
+col.sync_status_tip:
+  en: "Sync status: %{source}"
+  zh-TW: "同步狀態：%{source}"
+  zh-CN: "同步状态：%{source}"
+  de: "Synchronisierungsstatus: %{source}"
+  es: "Estado de sincronización: %{source}"
+  pt-BR: "Status de sincronização: %{source}"
+  ja: "同期状態: %{source}"
+  ru: "Статус синхронизации: %{source}"
+  fr: "Statut synchro : %{source}"
+  ko: "동기화 상태: %{source}"
+  th: "สถานะการซิงค์: %{source}"
+  vi: "Trạng thái đồng bộ: %{source}"
+  it: "Stato di sincronizzazione: %{source}"
+  pl: "Status synchronizacji: %{source}"
+  uk: "Статус синхронізації: %{source}"
 col.dimensions:
   en: Dimensions
   zh-TW: 影像尺寸

@@ -51,7 +51,15 @@ fn window_with_places<'a>(
     more: Vec<Place>,
 ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     cx.update(|cx| {
-        SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| st.sidebar_follow = follow, cx));
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(
+                |st| {
+                    st.sidebar_follow = follow;
+                    st.sidebar_tree = true;
+                },
+                cx,
+            );
+        });
     });
     let shell = Arc::new(FakeShell::default());
     shell.extra_places.lock().push(Place {
@@ -865,4 +873,45 @@ fn a_rescan_reads_the_folder_in_the_tree_again(cx: &mut TestAppContext) {
     fs.emit(Path::new(r"C:\work"), &arke_core::fs::WatchEvent::Rescan);
     settle(cx, "reports leaves the tree", |cx| !shows(cx, "reports"));
     assert_eq!(listed(&ws, cx, r"C:\work"), Some(Vec::new()));
+}
+
+/// With `sidebar_tree` off (the default in this fork), the sidebar stays a flat list: no folder
+/// is expanded, the chevrons do nothing, and following the current folder is off too.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "Windows drive letters")]
+fn the_sidebar_tree_can_be_turned_off(cx: &mut TestAppContext) {
+    let shell = Arc::new(FakeShell::default());
+    shell.extra_places.lock().push(Place {
+        label: "Local Disk (C:)".into(),
+        path: PathBuf::from(r"C:\"),
+        kind: PlaceKind::Drive {
+            remote: false,
+            space: None,
+        },
+    });
+    cx.update(|cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(
+                |st| {
+                    st.sidebar_follow = true;
+                    st.sidebar_tree = false;
+                },
+                cx,
+            );
+        });
+    });
+    let (ws, cx) = setup_workspace_with(cx, fs(), shell, r"C:\work");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", |v| {
+        loaded(r"C:\work")(v) && v.places.len() > 1
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(900.)));
+    refresh(cx);
+    assert!(shows(cx, "Local Disk (C:)"));
+    assert!(!shows(cx, "work"), "no folder row is expanded");
+    assert!(!expanded(&ws, cx, r"C:\"), "following is off too");
+    click_chevron(cx, r"chev-0-C:\");
+    refresh(cx);
+    assert!(!expanded(&ws, cx, r"C:\"), "the chevron does nothing");
+    assert!(!shows(cx, "work"), "still no folder rows");
 }

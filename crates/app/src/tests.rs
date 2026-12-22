@@ -381,6 +381,9 @@ struct FakeShell {
     videos: FakeVideoHost,
     /// Icon files asked for an icon (file, index, size); only `.ico` files have one.
     resource_icons: Mutex<Vec<(PathBuf, i32, u32)>>,
+    /// Shell status overlays this fake shell reports, by the item's path.
+    pub(crate) status_overlays:
+        Mutex<std::collections::HashMap<PathBuf, arke_core::thumbs::IconOverlay>>,
     system_menus: Mutex<Vec<Vec<PathBuf>>>,
     shell_invoked: Mutex<Vec<(u64, u32)>>,
     /// What the share panel was opened for, and the title given to it.
@@ -2462,6 +2465,14 @@ impl Shell for FakeShell {
                 rgba: vec![255; (px * px * 4) as usize],
             })
     }
+
+    fn icon_overlay(&self, path: &Path, _: u32, _: u32) -> Option<arke_core::thumbs::IconOverlay> {
+        assert!(
+            !arke_core::fs::is_ui_thread(),
+            "icon_overlay called on the UI thread"
+        );
+        self.status_overlays.lock().get(path).cloned()
+    }
 }
 
 fn file(name: &str, size: u64) -> Entry {
@@ -2761,6 +2772,7 @@ fn tab_names(cx: &mut VisualTestContext) -> Vec<String> {
 fn shown_page(cx: &mut VisualTestContext) -> Option<String> {
     let pages = [
         t!("home.title"),
+        t!("sidebar.this_pc"),
         t!("settings.title"),
         t!("recycle.title"),
         t!("whats_new.title"),

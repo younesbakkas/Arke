@@ -36,7 +36,7 @@ impl Workspace {
         let store = SettingsStore::global(cx).read(cx);
         let settings = &store.settings;
         // The box is drawn in the sidebar or on Home, so one of them has to show.
-        if settings.sidebar_collapsed && !self.home_open() {
+        if settings.sidebar_collapsed && !(self.home_open() || self.this_pc_open()) {
             return;
         }
         let places = std::sync::Arc::clone(&self.active_view().read(cx).places);

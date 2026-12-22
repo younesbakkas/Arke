@@ -82,6 +82,11 @@ const TREE_MAX_CHILDREN: usize = 500;
 /// Subfolders of a tree node; `None` while listing.
 type TreeChildren = Option<Rc<[PathBuf]>>;
 
+/// Whether folders in the sidebar can be expanded (`Settings::sidebar_tree`).
+fn tree_expandable(cx: &App) -> bool {
+    SettingsStore::try_global(cx).is_some_and(|s| s.read(cx).settings.sidebar_tree)
+}
+
 /// What the file list hides, read from the settings: the hidden attribute and dot names unless
 /// "Show hidden items" is on, and protected system items unless they are shown. The tree lists
 /// by the same function ([`arke_core::Entry::concealed_with`]), so it follows the setting (#1570).
@@ -451,11 +456,13 @@ impl Sidebar {
         out: &mut Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) {
-        let expanded = self.tree.is_open(path, favorite);
+        let expandable = tree_expandable(cx);
+        let expanded = expandable && self.tree.is_open(path, favorite);
         // Just toggled: animate the chevron and the rows that appear.
         let cue = self
             .tree
             .cue_of(path, favorite)
+            .filter(|_| expandable)
             .filter(|cue| cue.live_at(std::time::Instant::now()))
             .map(crate::motion::Cue::serial);
         // A favorite that is the current folder is the selected row, not its twin under This PC.
@@ -468,8 +475,9 @@ impl Sidebar {
         let children = self.tree.children(path).cloned();
         // No chevron when the node was listed with no children, or a background check found no subfolders,
         // so users do not expand a folder only to find it empty.
-        let leaf =
-            matches!(&children, Some(Some(list)) if list.is_empty()) || self.tree.is_leaf(path);
+        let leaf = !expandable
+            || matches!(&children, Some(Some(list)) if list.is_empty())
+            || self.tree.is_leaf(path);
         // An expanded folder can draw hundreds of rows on every frame: the row's handlers share
         // one copy of its path, and copy it again only when they fire.
         let shared: Rc<Path> = Rc::from(path);
@@ -1291,7 +1299,7 @@ impl Workspace {
         favorite: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.sidebar.read(cx).tree.is_open(path, favorite) {
+        if !tree_expandable(cx) || self.sidebar.read(cx).tree.is_open(path, favorite) {
             return false;
         }
         self.toggle_expand(path.to_path_buf(), favorite, cx);
@@ -1310,6 +1318,9 @@ impl Workspace {
     /// now: following the current folder (#241) no longer closes it. The two trees open and
     /// close on their own, also for the same folder (#424).
     pub(super) fn toggle_expand(&mut self, path: PathBuf, favorite: bool, cx: &mut Context<Self>) {
+        if !tree_expandable(cx) {
+            return;
+        }
         if !self
             .sidebar
             .update(cx, |s, _| s.toggle_folder(&path, favorite))
@@ -1491,7 +1502,8 @@ impl Workspace {
         };
         let off = settings.is_collapsed(section)
             || settings.is_hidden(section)
-            || !settings.sidebar_follow;
+            || !settings.sidebar_follow
+            || !settings.sidebar_tree;
         let Some(to_list) = self.sidebar.update(cx, |s, _| s.follow(here, &places, off)) else {
             return;
         };
@@ -1628,6 +1640,9 @@ impl Sidebar {
         places: &[Place],
         cx: &mut Context<Self>,
     ) {
+        if !tree_expandable(cx) {
+            return;
+        }
         let Some(here) = current else {
             return;
         };

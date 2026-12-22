@@ -12,7 +12,7 @@ use std::sync::Arc;
 use super::Workspace;
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
-use crate::home::{Favorite, HomeEvent, HomePage, MenuOf};
+use crate::home::{Favorite, HomeEvent, HomeMode, HomePage, MenuOf};
 use crate::page_filter::FilterPage as _;
 use crate::settings::SettingsStore;
 use crate::theme;
@@ -21,6 +21,8 @@ pub(super) struct HomeView {
     view: Entity<HomePage>,
     /// Tab that owns the page.
     pub(super) owner: super::pages::Owner,
+    /// Which page this is: Home, or This PC.
+    pub(super) mode: HomeMode,
     _events: Subscription,
 }
 
@@ -131,6 +133,23 @@ impl super::sidebar::Sidebar {
 impl Workspace {
     /// The Home page the active tab shows. Each tab that shows Home has its own page (#530).
     fn home_here(&self) -> Option<&HomeView> {
+        self.page_here(HomeMode::Home)
+    }
+
+    /// The This PC page the active tab shows.
+    fn this_pc_here(&self) -> Option<&HomeView> {
+        self.page_here(HomeMode::ThisPc)
+    }
+
+    fn page_here(&self, mode: HomeMode) -> Option<&HomeView> {
+        self.pages
+            .homes
+            .iter()
+            .find(|p| p.mode == mode && self.shows(&p.owner))
+    }
+
+    /// The Home or This PC page the active tab shows, whichever it is.
+    fn shown_page_here(&self) -> Option<&HomeView> {
         self.pages.homes.iter().find(|p| self.shows(&p.owner))
     }
 
@@ -139,8 +158,28 @@ impl Workspace {
         self.home_here().is_some()
     }
 
+    /// Whether the active tab is showing This PC.
+    pub(super) fn this_pc_open(&self) -> bool {
+        self.this_pc_here().is_some()
+    }
+
     /// Removes the Home page the active tab shows and returns it.
     pub(super) fn take_home_here(&mut self) -> Option<HomeView> {
+        self.take_page_here(HomeMode::Home)
+    }
+
+    /// Removes the page of `mode` the active tab shows and returns it.
+    pub(super) fn take_page_here(&mut self, mode: HomeMode) -> Option<HomeView> {
+        let ix = self
+            .pages
+            .homes
+            .iter()
+            .position(|p| p.mode == mode && self.shows(&p.owner))?;
+        Some(self.pages.homes.remove(ix))
+    }
+
+    /// Removes the Home or This PC page the active tab shows, whichever it is.
+    fn take_shown_page_here(&mut self) -> Option<HomeView> {
         let ix = self.pages.homes.iter().position(|p| self.shows(&p.owner))?;
         Some(self.pages.homes.remove(ix))
     }
@@ -150,7 +189,7 @@ impl Workspace {
         self.pages
             .homes
             .iter()
-            .any(|p| self.tab_of(&p.owner) == Some(ix))
+            .any(|p| p.mode == HomeMode::Home && self.tab_of(&p.owner) == Some(ix))
     }
 
     /// A new window opened for a folder another program (File Explorer) was asked to show: the
@@ -178,23 +217,23 @@ impl Workspace {
     /// Tab or Shift+Tab inside the Home page: on to its next or previous section. `false` when
     /// the page has none left, so the keyboard goes on to the rest of the window.
     pub(super) fn home_tab_section(&self, forward: bool, cx: &mut Context<Self>) -> bool {
-        self.home_here()
+        self.shown_page_here()
             .is_some_and(|p| p.view.update(cx, |home, cx| home.tab_section(forward, cx)))
     }
 
     /// Tab or Shift+Tab brings the keyboard to the Home page: its first or last section.
     pub(super) fn home_enter(&self, forward: bool, cx: &mut Context<Self>) {
-        if let Some(p) = self.home_here() {
+        if let Some(p) = self.shown_page_here() {
             p.view.update(cx, |home, cx| home.enter(forward, cx));
         }
     }
 
-    /// The Home page the active tab shows, as the search box's interface sees it.
+    /// The Home or This PC page the active tab shows, as the search box's interface sees it.
     pub(super) fn home_filter_page<'a>(
         &'a self,
         cx: &'a App,
     ) -> Option<&'a dyn crate::page_filter::FilterPage> {
-        let page = self.home_here()?;
+        let page = self.shown_page_here()?;
         Some(page.view.read(cx) as &dyn crate::page_filter::FilterPage)
     }
 
@@ -209,7 +248,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.take_home_here().is_none() {
+        if self.take_shown_page_here().is_none() {
             return;
         }
         self.focus_active(window, cx);
@@ -220,7 +259,7 @@ impl Workspace {
 
     pub(super) fn home_focus(&self, cx: &App) -> Option<gpui::FocusHandle> {
         use gpui::Focusable as _;
-        self.home_here().map(|p| p.view.focus_handle(cx))
+        self.shown_page_here().map(|p| p.view.focus_handle(cx))
     }
 
     /// Switches to the tab that already has it open, otherwise opens it in a new or the current tab.
@@ -250,6 +289,31 @@ impl Workspace {
     /// is already open somewhere. Every tab has its own Home page, so the others stay as they are.
     pub(super) fn open_home_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_home_fresh(true, true, window, cx);
+    }
+
+    /// Ctrl+T (and the New tab buttons) set to This PC: always a new tab on This PC.
+    pub(super) fn open_this_pc_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_this_pc_fresh(true, true, window, cx);
+    }
+
+    /// Shows This PC in a new tab or the active one, whether or not another tab shows it.
+    pub(super) fn open_this_pc_fresh(
+        &mut self,
+        new_tab: bool,
+        start: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if new_tab {
+            self.open_page_tab(window, cx);
+        } else {
+            self.clear_pages_here();
+        }
+        self.show_this_pc(new_tab, window, cx);
+        let view = self.active_view().clone();
+        if view.update(cx, |e, _| e.enter_page(arke_core::NavPage::ThisPc, start)) {
+            self.note_navigation(view.entity_id(), cx);
+        }
     }
 
     /// [`Self::open_home`]; `start`: Home is where the tab starts (a new window or tab, or Home
@@ -344,6 +408,26 @@ impl Workspace {
     /// Shows the Home page over the active tab (`new_tab`: the tab was opened for it). The
     /// history is the caller's: this only draws the page.
     pub(super) fn show_home(&mut self, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_home_mode(HomeMode::Home, new_tab, window, cx);
+    }
+
+    /// Shows This PC over the active tab, as [`Self::show_home`] draws Home.
+    pub(super) fn show_this_pc(
+        &mut self,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_home_mode(HomeMode::ThisPc, new_tab, window, cx);
+    }
+
+    fn show_home_mode(
+        &mut self,
+        mode: HomeMode,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let shell = Arc::clone(&self.services.shell);
         // Its drives are those read last: one may have gone since without a notice (#1782).
         crate::drive_check::check(&shell, cx);
@@ -354,10 +438,14 @@ impl Workspace {
             .get()
             .net_places
             .clone();
-        let favorites = sidebar_favorites(&places, cx);
+        let favorites = if mode == HomeMode::Home {
+            sidebar_favorites(&places, cx)
+        } else {
+            Vec::new()
+        };
         let under = crate::spring::Target::Explorer(self.active_view().downgrade());
         let view = cx.new(|cx| {
-            let mut page = HomePage::new(shell, places, favorites, shares, window, cx);
+            let mut page = HomePage::new(mode, shell, places, favorites, shares, window, cx);
             page.set_drop_tab(under);
             page
         });
@@ -368,6 +456,7 @@ impl Workspace {
         self.pages.homes.push(HomeView {
             view,
             owner,
+            mode,
             _events: events,
         });
         self.focus_active(window, cx);
@@ -455,7 +544,7 @@ impl Workspace {
         }
         // Home yields and the folder opens in the same tab, even if the tab was created for Home.
         // Back from that folder brings Home back: the history has Home as the place it came from.
-        self.take_home_here();
+        self.take_shown_page_here();
         self.focus_active(window, cx);
         let view = self.active_view().clone();
         match event {
@@ -491,7 +580,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.home_open() && self.active_view().entity_id() == source.entity_id() {
+        if (self.home_open() || self.this_pc_open())
+            && self.active_view().entity_id() == source.entity_id()
+        {
             self.run_home_event(&HomeEvent::OpenFolder(path.to_path_buf()), window, cx);
         } else {
             let path = path.to_path_buf();
@@ -538,7 +629,7 @@ impl Workspace {
             else {
                 return false;
             };
-            if let Some(page) = self.take_home_here() {
+            if let Some(page) = self.take_shown_page_here() {
                 self.dismiss_page(&page.owner, window, cx);
             }
             if let Some((tab, pane)) = self.locate(&view) {
@@ -555,7 +646,7 @@ impl Workspace {
     /// Home was turned off: the tabs that show it show the folder under it, and Back and Forward
     /// don't lead to it any more.
     fn drop_home(&mut self, cx: &mut App) {
-        self.pages.homes.clear();
+        self.pages.homes.retain(|p| p.mode != HomeMode::Home);
         for pane in self.tabs.iter().flat_map(|t| &t.panes) {
             pane.view
                 .update(cx, |e, _| e.forget_page(arke_core::NavPage::Home));
@@ -584,9 +675,10 @@ impl Workspace {
                 .filter(|p| self.owner_alive(&p.owner, cx))
                 .collect();
         }
-        let Some(page) = self.home_here() else {
+        let Some(page) = self.shown_page_here() else {
             return;
         };
+        let home_only = page.mode == HomeMode::Home;
         let places = Arc::clone(&self.active_view().read(cx).places);
         let rename = self
             .sidebar
@@ -599,7 +691,9 @@ impl Workspace {
         page.view.update(cx, |home, cx| {
             let store = SettingsStore::global(cx).read(cx);
             home.set_locations(places, &store.state.get().net_places);
-            home.set_favorites(favorites);
+            if home_only {
+                home.set_favorites(favorites);
+            }
             home.set_names(&store.settings.place_names, rename);
         });
     }
@@ -690,13 +784,17 @@ impl Workspace {
         if self.tabs[self.active].is_split() {
             return None;
         }
-        let page = self.home_here()?;
+        let page = self.shown_page_here()?;
         let view = self.active_view().clone();
         let paper = Self::home_paper(page, &view, window, cx);
         let top_bar = self.home_title_row(window, cx);
         Some(
             div()
-                .id("home-page")
+                .id(if page.mode == HomeMode::ThisPc {
+                    "this-pc-page"
+                } else {
+                    "home-page"
+                })
                 .flex_1()
                 .min_w_0()
                 .h_full()
@@ -780,10 +878,16 @@ impl Workspace {
         if Self::tabs_in_title(cx) {
             return None;
         }
-        let search = self.home_here()?.view.read(cx).search_box();
+        let page = self.shown_page_here()?;
+        let search = page.view.read(cx).search_box();
+        let (title, icon) = if page.mode == HomeMode::ThisPc {
+            (t!("sidebar.this_pc").into_owned(), Icon::Drive)
+        } else {
+            (t!("home.title").into_owned(), Icon::KfHome)
+        };
         let middle = Self::page_title_middle(
-            t!("home.title").into_owned(),
-            Icon::KfHome,
+            title,
+            icon,
             search.map(IntoElement::into_any_element),
             ["home-drag", "home-drag-end"],
             &cx.entity().downgrade(),

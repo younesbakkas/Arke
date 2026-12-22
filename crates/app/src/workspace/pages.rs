@@ -9,6 +9,7 @@ use gpui::{App, Context, EntityId, Window, div};
 use super::Workspace;
 use crate::assets::Icon;
 use crate::explorer::PageClosed;
+use crate::home::HomeMode;
 use crate::theme;
 
 /// The owning tab: its list view (which side in dual pane) and the folder it was on when the page opened.
@@ -61,6 +62,7 @@ pub(super) enum PageKind {
     Settings,
     Recycle,
     Home,
+    ThisPc,
     WhatsNew,
     Welcome,
 }
@@ -71,6 +73,7 @@ impl PageKind {
             Self::Settings => rust_i18n::t!("settings.title"),
             Self::Recycle => rust_i18n::t!("recycle.title"),
             Self::Home => rust_i18n::t!("home.title"),
+            Self::ThisPc => rust_i18n::t!("sidebar.this_pc"),
             Self::WhatsNew => rust_i18n::t!("whats_new.title"),
             Self::Welcome => rust_i18n::t!("onboarding.welcome"),
         };
@@ -82,6 +85,7 @@ impl PageKind {
             Self::Settings => Icon::Settings,
             Self::Recycle => Icon::Trash,
             Self::Home => Icon::KfHome,
+            Self::ThisPc => Icon::Drive,
             Self::WhatsNew => Icon::Bolt,
             Self::Welcome => Icon::Explorer,
         }
@@ -98,8 +102,11 @@ impl Pages {
         if self.recycle.as_ref().is_some_and(|p| owns(&p.owner)) {
             return Some(PageKind::Recycle);
         }
-        if self.homes.iter().any(|p| owns(&p.owner)) {
-            return Some(PageKind::Home);
+        if let Some(page) = self.homes.iter().find(|p| owns(&p.owner)) {
+            return Some(match page.mode {
+                HomeMode::Home => PageKind::Home,
+                HomeMode::ThisPc => PageKind::ThisPc,
+            });
         }
         if self.whats_new.as_ref().is_some_and(|p| owns(&p.owner)) {
             return Some(PageKind::WhatsNew);
@@ -254,6 +261,10 @@ impl Workspace {
                 self.show_home(false, window, cx);
                 self.focus_active(window, cx);
             }
+            arke_core::NavPage::ThisPc => {
+                self.show_this_pc(false, window, cx);
+                self.focus_active(window, cx);
+            }
             arke_core::NavPage::RecycleBin => {
                 self.pages.recycle = None;
                 self.show_recycle(false, window, cx);
@@ -298,9 +309,16 @@ impl Workspace {
             let id = view.entity_id();
             let covered = match view.read(cx).page() {
                 None => continue,
-                Some(arke_core::NavPage::Home) => {
-                    self.pages.homes.iter().any(|p| p.owner.view == id)
-                }
+                Some(arke_core::NavPage::Home) => self
+                    .pages
+                    .homes
+                    .iter()
+                    .any(|p| p.owner.view == id && p.mode == HomeMode::Home),
+                Some(arke_core::NavPage::ThisPc) => self
+                    .pages
+                    .homes
+                    .iter()
+                    .any(|p| p.owner.view == id && p.mode == HomeMode::ThisPc),
                 Some(arke_core::NavPage::RecycleBin) => recycle == Some(id),
             };
             if covered {
@@ -323,6 +341,8 @@ impl Workspace {
     fn take_shown_page(&mut self) -> Option<Owner> {
         if self.home_open() {
             self.take_home_here().map(|p| p.owner)
+        } else if self.this_pc_open() {
+            self.take_page_here(HomeMode::ThisPc).map(|p| p.owner)
         } else if self.settings_open() {
             self.pages.settings.take().map(|p| p.owner)
         } else if self.recycle_open() {
@@ -339,6 +359,7 @@ impl Workspace {
     /// Whether a page covers the active tab.
     pub(super) fn page_shown(&self) -> bool {
         self.home_open()
+            || self.this_pc_open()
             || self.settings_open()
             || self.recycle_open()
             || self.whats_new_open()
@@ -381,7 +402,7 @@ impl Workspace {
         if self.recycle_open() {
             return self.recycle_focus(cx);
         }
-        if self.home_open() {
+        if self.home_open() || self.this_pc_open() {
             return self.home_focus(cx);
         }
         if self.whats_new_open() {
@@ -492,6 +513,7 @@ impl Workspace {
         if activate {
             match kind {
                 PageKind::Home => self.open_home_fresh(true, true, window, cx),
+                PageKind::ThisPc => self.open_this_pc_fresh(true, true, window, cx),
                 PageKind::Settings => self.open_settings(&super::OpenSettings, window, cx),
                 PageKind::Recycle => self.open_recycle(true, window, cx),
                 PageKind::WhatsNew | PageKind::Welcome => {}
@@ -501,7 +523,7 @@ impl Workspace {
         let existing = match kind {
             PageKind::Settings => self.pages.settings.as_ref().map(|p| &p.owner),
             PageKind::Recycle => self.pages.recycle.as_ref().map(|p| &p.owner),
-            PageKind::Home | PageKind::WhatsNew | PageKind::Welcome => None,
+            PageKind::Home | PageKind::ThisPc | PageKind::WhatsNew | PageKind::Welcome => None,
         };
         if let Some(ix) = existing.and_then(|owner| self.tab_of(owner)) {
             self.flash_tab(ix, cx);
@@ -512,6 +534,7 @@ impl Workspace {
         };
         match kind {
             PageKind::Home => self.open_home_fresh(true, true, window, cx),
+            PageKind::ThisPc => self.open_this_pc_fresh(true, true, window, cx),
             PageKind::Settings => self.open_settings(&super::OpenSettings, window, cx),
             PageKind::Recycle => self.open_recycle(true, window, cx),
             PageKind::WhatsNew | PageKind::Welcome => return,
@@ -582,6 +605,7 @@ impl Workspace {
             .page_title(view.entity_id())
             .filter(|_| {
                 self.home_open()
+                    || self.this_pc_open()
                     || self.settings_open()
                     || self.recycle_open()
                     || self.whats_new_open()

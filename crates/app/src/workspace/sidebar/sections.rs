@@ -305,12 +305,14 @@ impl Workspace {
     /// "Show hidden items" like the others (#308).
     pub(super) fn sidebar_space_menu(cx: &App) -> Vec<SidebarRow> {
         let mut items = arrange::area_rows(crate::layout::Area::Sidebar, cx);
-        let follow =
-            SettingsStore::try_global(cx).is_some_and(|s| s.read(cx).settings.sidebar_follow);
-        items.push(row(
-            t!("sidebar.follow_folder"),
-            SidebarAction::ToggleFollow(follow),
-        ));
+        if SettingsStore::try_global(cx).is_some_and(|s| s.read(cx).settings.sidebar_tree) {
+            let follow =
+                SettingsStore::try_global(cx).is_some_and(|s| s.read(cx).settings.sidebar_follow);
+            items.push(row(
+                t!("sidebar.follow_folder"),
+                SidebarAction::ToggleFollow(follow),
+            ));
+        }
         items
     }
 

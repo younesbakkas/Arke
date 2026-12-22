@@ -2533,6 +2533,22 @@ settings.new_tab_home:
   it: Nuova scheda con Home
   pl: Nowa karta ze stroną główną
   uk: Нова вкладка з Головною
+settings.new_tab_this_pc:
+  en: New tab with This PC
+  zh-TW: 新分頁開此電腦
+  zh-CN: 新标签页打开此电脑
+  de: Neue Registerkarte mit Dieser PC
+  es: Nueva pestaña con Este equipo
+  pt-BR: Nova guia com Este Computador
+  ja: PC で新しいタブ
+  ru: "Новая вкладка с «Этот компьютер»"
+  fr: "Nouvel onglet avec Ce PC"
+  ko: "내 PC로 새 탭 열기"
+  th: "แท็บใหม่ที่พีซีเครื่องนี้"
+  vi: Thẻ mới mở PC này
+  it: Nuova scheda con Questo PC
+  pl: Nowa karta z widokiem Ten komputer
+  uk: Нова вкладка з Цей ПК
 settings.new_tab_here:
   en: New tab here
   zh-TW: 在目前的資料夾開新分頁
@@ -2645,6 +2661,38 @@ settings.sidebar_follow:
   it: Apri Questo PC sulla cartella corrente
   pl: Rozwijaj Ten komputer do bieżącego folderu
   uk: Розгортати «Цей ПК» до поточної папки
+settings.sidebar_tree:
+  en: Show folders in the sidebar
+  zh-TW: 在側邊欄顯示資料夾
+  zh-CN: 在侧边栏显示文件夹
+  de: Ordner in der Seitenleiste anzeigen
+  es: Mostrar carpetas en la barra lateral
+  pt-BR: Mostrar pastas na barra lateral
+  ja: サイドバーにフォルダーを表示
+  ru: "Показывать папки на боковой панели"
+  fr: "Afficher les dossiers dans la barre latérale"
+  ko: "사이드바에 폴더 표시"
+  th: "แสดงโฟลเดอร์ในแถบด้านข้าง"
+  vi: Hiển thị thư mục trong thanh bên
+  it: Mostra cartelle nella barra laterale
+  pl: Pokaż foldery na pasku bocznym
+  uk: Показувати папки на бічній панелі
+settings.sidebar_tree_desc:
+  en: "Let drives, network places and favorites expand to show their subfolders. Off, the sidebar stays a flat list."
+  zh-TW: "允許磁碟機、網路位置與我的最愛展開以顯示子資料夾。關閉時，側邊欄保持平面清單。"
+  zh-CN: "允许磁盘、网络位置和收藏夹展开以显示子文件夹。关闭时，侧边栏保持平面列表。"
+  de: "Laufwerke, Netzwerkorte und Favoriten können aufgeklappt werden, um ihre Unterordner zu zeigen. Aus bleibt die Seitenleiste eine flache Liste."
+  es: "Permite expandir unidades, ubicaciones de red y favoritos para mostrar sus subcarpetas. Desactivado, la barra lateral queda como una lista plana."
+  pt-BR: "Permite expandir unidades, locais de rede e favoritos para mostrar suas subpastas. Desativado, a barra lateral fica como uma lista simples."
+  ja: "ドライブ、ネットワークの場所、お気に入りを展開してサブフォルダーを表示します。オフのときはサイドバーがフラットな一覧のままです。"
+  ru: "Разрешает раскрывать диски, сетевые расположения и избранное, чтобы показать вложенные папки. Если выключено, боковая панель остаётся плоским списком."
+  fr: "Permet de développer les lecteurs, les emplacements réseau et les favoris pour afficher leurs sous-dossiers. Désactivé, la barre latérale reste une liste à plat."
+  ko: "드라이브, 네트워크 위치 및 즐겨찾기를 펼쳐 하위 폴더를 표시합니다. 끄면 사이드바가 평면 목록으로 유지됩니다."
+  th: "อนุญาตให้ขยายไดรฟ์ ตำแหน่งเครือข่าย และรายการโปรดเพื่อแสดงโฟลเดอร์ย่อย เมื่อปิด แถบด้านข้างจะเป็นรายการแบน"
+  vi: "Cho phép mở rộng ổ đĩa, vị trí mạng và mục yêu thích để hiển thị thư mục con. Khi tắt, thanh bên vẫn là danh sách phẳng."
+  it: "Consente di espandere unità, percorsi di rete e preferiti per mostrarne le sottocartelle. Se disattivato, la barra laterale resta un elenco piatto."
+  pl: "Pozwala rozwijać dyski, lokalizacje sieciowe i ulubione, aby pokazać ich podfoldery. Po wyłączeniu pasek boczny pozostaje płaską listą."
+  uk: "Дозволяє розгортати диски, мережеві розташування та вибране, щоб показати вкладені папки. Якщо вимкнено, бічна панель залишається пласким списком."
 settings.list:
   en: List
   zh-TW: 清單

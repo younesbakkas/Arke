@@ -189,7 +189,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, a: &crate::explorer::GoUp, window, cx| {
                 // Nothing is above Home (#878); its Up button is disabled too.
-                if this.home_open() {
+                if this.home_open() || this.this_pc_open() {
                     return;
                 }
                 // Another page steps aside; from a drive's root Up would open Home over it.

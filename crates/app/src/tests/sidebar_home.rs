@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// The sidebar's folder tree is off by default in this fork; these tests exercise it.
+fn show_sidebar_tree(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        crate::settings::SettingsStore::global(cx)
+            .update(cx, |s, cx| s.update(|st| st.sidebar_tree = true, cx));
+    });
+}
+
 #[gpui::test]
 #[cfg_attr(not(windows), ignore = "written with Windows paths")]
 fn pin_folders_favorites_and_expand_the_tree(cx: &mut TestAppContext) {
@@ -13,6 +21,7 @@ fn pin_folders_favorites_and_expand_the_tree(cx: &mut TestAppContext) {
     );
     fs.insert_dir(r"C:\p\b\x", vec![dir("deep")]);
     fs.insert_many(r"C:\p\a", 1);
+    show_sidebar_tree(cx);
     let (ws, cx) = setup_workspace(cx, fs, r"C:\p");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(r"C:\p"));
@@ -538,6 +547,7 @@ fn the_sidebar_tree_follows_show_hidden_items(cx: &mut TestAppContext) {
             arke_core::Entry::new("h", arke_core::EntryKind::Dir, 0, None, 0x2),
         ],
     );
+    show_sidebar_tree(cx);
     let (ws, cx) = setup_workspace(cx, fs, r"C:\p");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(r"C:\p"));
@@ -564,6 +574,7 @@ fn a_pinned_folder_without_subfolders_has_no_arrow_from_the_start(cx: &mut TestA
     fs.insert_dir(r"C:\p", vec![dir("a"), dir("b")]);
     fs.insert_dir(r"C:\p\a", vec![file("f.txt", 1)]);
     fs.insert_dir(r"C:\p\b", vec![dir("x")]);
+    show_sidebar_tree(cx);
     let (ws, cx) = setup_workspace(cx, fs, r"C:\p");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", loaded(r"C:\p"));

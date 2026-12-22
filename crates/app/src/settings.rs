@@ -257,6 +257,8 @@ pub(crate) enum NewTabAction {
     GoToFolder,
     /// A new tab with Home.
     Home,
+    /// A new tab on This PC.
+    ThisPc,
     /// A new tab on the current folder, as in File Explorer.
     CurrentFolder,
 }
@@ -770,6 +772,7 @@ pub(crate) struct RemotePlace {
 pub(crate) struct ColumnWidths {
     pub(crate) name: Option<u16>,
     pub(crate) modified: Option<u16>,
+    pub(crate) sync_status: Option<u16>,
     pub(crate) created: Option<u16>,
     #[serde(rename = "type")]
     pub(crate) kind: Option<u16>,
@@ -796,6 +799,7 @@ impl ColumnWidths {
         use crate::prefs::Col;
         match col {
             Col::Name => self.name,
+            Col::Status => self.sync_status,
             Col::Modified => self.modified,
             Col::Created => self.created,
             Col::Type => self.kind,
@@ -815,6 +819,7 @@ impl ColumnWidths {
         use crate::prefs::Col;
         let slot = match col {
             Col::Name => &mut self.name,
+            Col::Status => &mut self.sync_status,
             Col::Modified => &mut self.modified,
             Col::Created => &mut self.created,
             Col::Type => &mut self.kind,
@@ -1075,6 +1080,9 @@ pub(crate) struct Settings {
     /// only opens where the user opens it (#299). Off for new installs, as in File Explorer
     /// (#416); a settings file that stores a value keeps it.
     pub(crate) sidebar_follow: bool,
+    /// Whether folders in the sidebar can be expanded to show their subfolders (This PC, Network
+    /// and the favorites list). Off by default in this fork: the sidebar stays a flat list.
+    pub(crate) sidebar_tree: bool,
     /// Sidebar sections collapsed to their heading. Before 0.8 only This PC could collapse
     /// (`this_pc_collapsed`, see [`Settings::migrate_this_pc_collapsed`]).
     pub(crate) collapsed_sections: Vec<SidebarSection>,
@@ -1222,6 +1230,8 @@ pub(crate) struct Settings {
     pub(crate) full_dates: bool,
     /// Visible columns in details view.
     pub(crate) show_modified: bool,
+    /// The shell's status overlay column (version control or sync status), shown by default.
+    pub(crate) show_sync_status: bool,
     /// Created column in details view, hidden by default.
     pub(crate) show_created: bool,
     /// Resized column widths, shared app-wide.
@@ -1414,6 +1424,7 @@ impl Default for Settings {
             sidebar_collapsed: false,
             sidebar_peek: false,
             sidebar_follow: false,
+            sidebar_tree: false,
             collapsed_sections: Vec::new(),
             hidden_sections: Vec::new(),
             hidden_places: Vec::new(),
@@ -1478,6 +1489,7 @@ impl Default for Settings {
             column_view_widths: ColumnViewWidths::default(),
             show_type: true,
             show_size: true,
+            show_sync_status: true,
             show_extension: false,
             show_attributes: false,
             show_link_target: false,
@@ -3454,8 +3466,19 @@ mod tests {
         assert!(!unpinned.recycle_pinned);
     }
 
+    /// The sidebar's folder tree is off on a new install, and a file that stores the switch keeps
+    /// it, either way.
+    #[test]
+    fn sidebar_tree_is_off_unless_the_file_says_otherwise() {
+        let read = |json: &[u8]| parse_settings(json, Path::new("settings.json")).unwrap();
+        assert!(!Settings::default().sidebar_tree);
+        assert!(!read(b"{}").sidebar_tree, "no value stored");
+        assert!(read(br#"{"sidebar_tree": true}"#).sidebar_tree);
+        assert!(!read(br#"{"sidebar_tree": false}"#).sidebar_tree);
+    }
+
     /// #416: the tree doesn't follow the folder on a new install, and a file that stores the
-    /// switch keeps it, either way.
+    /// switch keeps it.
     #[test]
     fn sidebar_follow_is_off_unless_the_file_says_otherwise() {
         assert!(!Settings::default().sidebar_follow);
@@ -4257,6 +4280,7 @@ mod tests {
                 "modified",
                 "name",
                 "size",
+                "sync_status",
                 "type"
             ]
         );

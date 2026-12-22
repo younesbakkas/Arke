@@ -1643,6 +1643,21 @@ pub(crate) trait Shell: Send + Sync + 'static {
         None
     }
 
+    /// The shell's status overlay for `path` (whose file attributes are `attributes`), `px`
+    /// physical pixels wide: the badge a registered icon overlay handler gives the item (its
+    /// version control or sync status, ...) and the source that reported it. `None` when no
+    /// handler marks the item, or when the overlay handlers can't be asked. On Windows the
+    /// handlers are third-party shell extensions, so they are only ever loaded in the shell host
+    /// process. Background thread.
+    fn icon_overlay(
+        &self,
+        _path: &Path,
+        _attributes: u32,
+        _px: u32,
+    ) -> Option<arke_core::thumbs::IconOverlay> {
+        None
+    }
+
     /// "More options": reads the Windows context menu entries (including third-party shell extensions) for Arke to draw.
     /// With `background`, `paths` is one folder and the menu is its empty-space menu (New, Open in Terminal, ...).
     /// Shell extensions are loaded in a separate process (`shell_host.rs`), never in Arke itself. Background thread.

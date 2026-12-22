@@ -925,6 +925,8 @@ impl Explorer {
         self.folder_sizes.invalidate();
         self.refresh_asked_sizes(cx);
         crate::media::MediaStore::reread_icons(cx);
+        self.media
+            .update(cx, |media, cx| media.refresh_status_overlays(cx));
         self.revisit_cloud_folder();
         self.reload(cx);
         // Once the listing lands, the list shows it was refreshed (#612).

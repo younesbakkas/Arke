@@ -82,6 +82,9 @@ fn window_on(
         },
     ]);
     shell.extra_places.lock().extend(more);
+    cx.update(|cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| st.sidebar_tree = true, cx));
+    });
     let (ws, cx) = setup_workspace_with(cx, fs, shell, r"C:\a");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "load", |v| {

@@ -178,6 +178,23 @@ impl<K: Clone + Eq + Hash, V> Decoded<K, V> {
         slot.value
     }
 
+    /// Takes every entry whose key matches `pred` out, failed loads included. Returns their
+    /// images, and whether there was any entry to take.
+    pub(crate) fn remove_where(&mut self, pred: impl Fn(&K) -> bool) -> (Vec<V>, bool) {
+        let keys: Vec<K> = self
+            .slots
+            .keys()
+            .filter(|key| pred(*key))
+            .cloned()
+            .collect();
+        let any = !keys.is_empty();
+        let freed = keys
+            .into_iter()
+            .filter_map(|key| self.remove(&key))
+            .collect();
+        (freed, any)
+    }
+
     /// Frees everything; returns the images.
     pub(crate) fn drain(&mut self) -> Vec<V> {
         let freed: Vec<V> = self.slots.drain().filter_map(|(_, s)| s.value).collect();

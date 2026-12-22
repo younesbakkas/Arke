@@ -559,6 +559,50 @@ pub(crate) fn app_badge_side(icon: Pixels) -> Option<Pixels> {
     })
 }
 
+/// A shell status overlay loaded for one item: the badge picture cropped to its ink and the
+/// source that reported it (version control or cloud sync).
+#[derive(Clone)]
+pub(crate) struct StatusBadge {
+    pub(crate) image: Arc<RenderImage>,
+    pub(crate) source: SharedString,
+}
+
+/// A status badge's picture alone, at the icon scale, for a corner or a name's side.
+pub(super) fn status_badge_icon(badge: &StatusBadge) -> gpui::Div {
+    div().flex_none().size(theme::icon()).child(
+        img(Arc::clone(&badge.image))
+            .size(theme::icon())
+            .object_fit(ObjectFit::Contain),
+    )
+}
+
+/// The Status column's cell: the shell's status badge and the source beside it; empty when the
+/// item has none.
+pub(super) fn status_cell(badge: Option<&StatusBadge>, width: Pixels) -> AnyElement {
+    let Some(badge) = badge else {
+        return div().w(width).flex_none().into_any_element();
+    };
+    div()
+        .debug_selector(|| "status-cell".to_owned())
+        .w(width)
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(theme::s_6())
+        .child(status_badge_icon(badge))
+        .when(!badge.source.is_empty(), |d| {
+            d.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(theme::fs_12())
+                    .text_color(theme::text_muted())
+                    .child(badge.source.clone()),
+            )
+        })
+        .into_any_element()
+}
+
 /// `visual`, an item's icon `icon` wide, with the icon of the app that opens it (`badge`, see
 /// [`crate::media::MediaKey::app_badge`]) in its bottom-right corner, as File Explorer's type
 /// icons carry the app's (#280). `visual` as it is without a badge.

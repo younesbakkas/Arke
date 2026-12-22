@@ -198,7 +198,12 @@ impl Item {
             Self::NewTab(v) => s.new_tab = v,
             Self::Start(v) => s.start_location = v,
             Self::NavScope(v) => s.nav_scope = v,
-            Self::SidebarFollow(v) => s.sidebar_follow = v,
+            Self::SidebarFollow(v) => {
+                s.sidebar_follow = v;
+                if v {
+                    s.sidebar_tree = true;
+                }
+            }
             Self::Checkboxes(v) => s.show_checkboxes = v,
             Self::ConfirmRecycle(v) => s.confirm_recycle = v,
             Self::DragDefault(v) => s.drag_default = v,
@@ -225,7 +230,7 @@ impl Item {
             Self::NewTab(v) => s.new_tab == v,
             Self::Start(v) => s.start_location == v,
             Self::NavScope(v) => s.nav_scope == v,
-            Self::SidebarFollow(v) => s.sidebar_follow == v,
+            Self::SidebarFollow(v) => s.sidebar_follow == v && (!v || s.sidebar_tree),
             Self::Checkboxes(v) => s.show_checkboxes == v,
             Self::ConfirmRecycle(v) => s.confirm_recycle == v,
             Self::DragDefault(v) => s.drag_default == v,
@@ -297,6 +302,7 @@ impl Item {
             Self::Tabs(TabLayout::Vertical) => t!("settings.tabs_side"),
             Self::NewTab(NewTabAction::GoToFolder) => t!("settings.new_tab_box"),
             Self::NewTab(NewTabAction::Home) => t!("settings.new_tab_home"),
+            Self::NewTab(NewTabAction::ThisPc) => t!("settings.new_tab_this_pc"),
             Self::NewTab(NewTabAction::CurrentFolder) => t!("settings.new_tab_here"),
             Self::Start(StartLocation::HomePage) => t!("home.title"),
             Self::Start(StartLocation::Home) => t!("settings.start_home"),

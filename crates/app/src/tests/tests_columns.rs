@@ -148,7 +148,7 @@ fn dragging_a_header_reorders_columns(cx: &mut TestAppContext) {
     apply_prefs(cx);
     assert_eq!(
         header_read(cx),
-        header_names(&[Col::Name, Col::Modified, Col::Type, Col::Size])
+        header_names(&[Col::Name, Col::Status, Col::Modified, Col::Type, Col::Size])
     );
     let from = header_x(&view, cx, Col::Size);
     let to = header_x(&view, cx, Col::Modified);
@@ -164,7 +164,7 @@ fn dragging_a_header_reorders_columns(cx: &mut TestAppContext) {
     apply_prefs(cx);
     assert_eq!(
         header_read(cx),
-        header_names(&[Col::Name, Col::Size, Col::Modified, Col::Type])
+        header_names(&[Col::Name, Col::Status, Col::Size, Col::Modified, Col::Type])
     );
     let order = cx.update(|_, cx| {
         SettingsStore::global(cx)
@@ -173,7 +173,7 @@ fn dragging_a_header_reorders_columns(cx: &mut TestAppContext) {
             .column_order
             .clone()
     });
-    assert_eq!(order.first().map(String::as_str), Some("size"), "{order:?}");
+    assert_eq!(order.get(1).map(String::as_str), Some("size"), "{order:?}");
     assert_eq!(
         view.update(cx, |v, _| v.sort.column),
         SortColumn::Name,
@@ -208,6 +208,7 @@ fn header_menu_toggles_columns(cx: &mut TestAppContext) {
     assert_eq!(
         checked,
         Some(vec![
+            t!("col.sync_status").into_owned(),
             t!("col.modified").into_owned(),
             t!("col.type").into_owned(),
             t!("col.size").into_owned(),
@@ -226,6 +227,7 @@ fn header_menu_toggles_columns(cx: &mut TestAppContext) {
         header_read(cx),
         header_names(&[
             Col::Name,
+            Col::Status,
             Col::Modified,
             Col::Type,
             Col::Extension,
@@ -569,6 +571,8 @@ fn columns_fit_beside_the_preview_pane(cx: &mut TestAppContext) {
         st.preview_pane = true;
         st.preview_width = Some(336);
         st.show_created = true;
+        // The status column has its own test; this one lays out the measured columns.
+        st.show_sync_status = false;
         st.column_widths.set(Col::Created, Some(149));
         st.column_widths.set(Col::Type, Some(149));
         st.column_widths.set(Col::Size, Some(75));
@@ -803,6 +807,61 @@ fn an_item_is_read_as_its_view_shows_it(cx: &mut TestAppContext) {
         read(cx),
         [["notes.txt", &here, date, &size].join(", ")],
         "a search result"
+    );
+}
+
+/// The Status column shows the shell's overlay badge and the source that reported it, once the
+/// shell answered in the background, and goes when switched off.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn status_column_shows_the_overlay_and_its_source(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\st", vec![file("a.txt", 1), file("b.txt", 2)]);
+    let shell = Arc::new(FakeShell::default());
+    shell.status_overlays.lock().insert(
+        PathBuf::from(r"C:\st\a.txt"),
+        arke_core::thumbs::IconOverlay {
+            picture: arke_core::thumbs::Thumbnail {
+                width: 1,
+                height: 1,
+                rgba: vec![255, 0, 0, 255],
+            },
+            source: "Git".into(),
+        },
+    );
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\st");
+    wait_until(cx, &view, "load", loaded(r"C:\st"));
+    app_wide_columns(cx);
+    apply_prefs(cx);
+    let row_read = |cx: &mut VisualTestContext, name: &str| -> Option<String> {
+        screen::connect(cx);
+        let start = format!("{name}, ");
+        screen::Screen::read(cx)
+            .with_role("ListBoxOption")
+            .map(|n| n.label().to_owned())
+            .find(|label| label == name || label.starts_with(&start))
+    };
+    wait_screen(cx, "status read", |cx| {
+        row_read(cx, "a.txt").is_some_and(|row| row.contains(", Git, "))
+    });
+    assert!(
+        row_read(cx, "b.txt").is_some_and(|row| !row.contains("Git")),
+        "only the item the handler marks shows it"
+    );
+    assert!(
+        cx.debug_bounds("status-cell").is_some(),
+        "the badge is drawn in its column"
+    );
+
+    change_settings(cx, |st| st.show_sync_status = false);
+    let columns = view.update(cx, |v, _| v.header_columns_for_test());
+    assert!(
+        columns.iter().all(|(c, ..)| *c != Col::Status),
+        "the column goes when switched off"
+    );
+    assert!(
+        row_read(cx, "a.txt").is_some_and(|row| !row.contains("Git")),
+        "its text goes with it"
     );
 }
 

@@ -1506,6 +1506,11 @@ impl Explorer {
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.close_quick_look(cx);
+                } else {
+                    // Back from another program (a version control client, an editor): ask the
+                    // shell's overlay handlers for the visible items' status again.
+                    this.media
+                        .update(cx, |media, cx| media.refresh_status_overlays(cx));
                 }
             }),
             cx.observe_window_visibility(window, |this, visibility, _, cx| {

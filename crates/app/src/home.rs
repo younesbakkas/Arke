@@ -44,7 +44,7 @@ use crate::key_reorder::KeyMove;
 use crate::page_filter::{FilterPage, FilterTarget, SearchBox, SearchBoxEvent};
 use crate::press_guard::is_double_click;
 use crate::settings::{HomePart, SettingsStore};
-use crate::shell::{Place, PlaceKind, Shell};
+use crate::shell::{KnownFolder, Place, PlaceKind, Shell};
 use crate::text_input::TextInput;
 use crate::theme::{self, UiFont as _};
 
@@ -323,6 +323,38 @@ fn usage_bar(used: f32) -> gpui::Div {
 /// The free and total bytes of a drive, once known.
 type Space = Option<(u64, u64)>;
 
+/// Whether `place` is listed under This PC (`network_hidden`: Network is hidden, so mapped
+/// drives stay under This PC as the sidebar lists them, #387).
+fn this_pc_place(place: &Place, network_hidden: bool) -> bool {
+    match place.kind {
+        PlaceKind::Drive { remote: true, .. } => network_hidden,
+        PlaceKind::Folder(KnownFolder::Profile)
+        | PlaceKind::Cloud
+        | PlaceKind::Drive { remote: false, .. }
+        | PlaceKind::Wsl
+        | PlaceKind::Phone => true,
+        PlaceKind::Folder(_) => false,
+    }
+}
+
+/// The sidebar's icon for a place under This PC.
+const fn this_pc_icon(kind: PlaceKind) -> Icon {
+    match kind {
+        PlaceKind::Folder(KnownFolder::Profile) => Icon::KfUser,
+        PlaceKind::Folder(KnownFolder::Desktop) => Icon::KfDesktop,
+        PlaceKind::Folder(KnownFolder::Downloads) => Icon::KfDownload,
+        PlaceKind::Folder(KnownFolder::Documents) => Icon::KfDocuments,
+        PlaceKind::Folder(KnownFolder::Pictures) => Icon::KfPictures,
+        PlaceKind::Folder(KnownFolder::Music) => Icon::KfMusic,
+        PlaceKind::Folder(KnownFolder::Videos) => Icon::KfVideos,
+        PlaceKind::Drive { remote: true, .. } => Icon::NetDrive,
+        PlaceKind::Drive { remote: false, .. } => Icon::Drive,
+        PlaceKind::Wsl => Icon::Terminal,
+        PlaceKind::Phone => Icon::Phone,
+        PlaceKind::Cloud => Icon::Cloud,
+    }
+}
+
 /// The space of a place that has a card among the drives (`Some(None)`: no space known), or `None`
 /// when it has none: mapped drives are shown with the network, unless that is hidden.
 fn drive_card_space(place: &Place, network_hidden: bool) -> Option<Space> {
@@ -463,11 +495,22 @@ fn card_label(label: CardName) -> AnyElement {
     }
 }
 
+/// Which page a [`HomePage`] draws: Home itself, or This PC's places and drives.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum HomeMode {
+    /// The Home page.
+    #[default]
+    Home,
+    /// This PC: the user folder, cloud folders, drives and other places under it.
+    ThisPc,
+}
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent facts about the page as drawn last, not one state"
 )]
 pub(crate) struct HomePage {
+    mode: HomeMode,
     shell: Arc<dyn Shell>,
     /// `None` while loading
     recent: Option<Vec<RecentFile>>,
@@ -648,6 +691,7 @@ pub(crate) fn short_folder(folder: &Path, places: &[Place]) -> String {
 
 impl HomePage {
     pub(crate) fn new(
+        mode: HomeMode,
         shell: Arc<dyn Shell>,
         places: Arc<[Place]>,
         favorites: Vec<Favorite>,
@@ -659,6 +703,7 @@ impl HomePage {
         let search = cx.new(|cx| SearchBox::new(page, window, cx));
         let searched = cx.subscribe_in(&search, window, Self::on_search);
         let mut this = Self {
+            mode,
             shell,
             recent: None,
             recent_seen: None,
@@ -741,6 +786,9 @@ impl HomePage {
     /// Reloads the recent files when Windows' list changed since this page read it, or when that
     /// isn't known (no watch, `recent_watch.rs`): Arke came in front again.
     pub(crate) fn reload_if_changed(&mut self, cx: &mut Context<Self>) {
+        if self.mode == HomeMode::ThisPc {
+            return;
+        }
         let now = crate::recent_watch::files_seen(cx);
         if now.is_none() || now != self.recent_seen {
             self.reload(cx);
@@ -749,6 +797,9 @@ impl HomePage {
 
     /// Reload recent files (when the home page opens, or the list changed).
     pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.mode == HomeMode::ThisPc {
+            return;
+        }
         // Changes from here on are new to this read.
         self.recent_seen = crate::recent_watch::files_seen(cx);
         let shell = Arc::clone(&self.shell);
@@ -1878,20 +1929,23 @@ impl Render for HomePage {
             self.reveal.set(true);
         }
         self.spots.borrow_mut().clear();
+        let this_pc = self.mode == HomeMode::ThisPc;
         // The recent files, unless Windows' own list is off or Settings hides them (#710 #1021).
         // Each part can be taken off Home (#1551); favorites and network hidden in the sidebar
-        // (#323) are hidden here too (#539, #584), collapsed is not.
+        // (#323) are hidden here too (#539, #584), collapsed is not. This PC shows its places
+        // and drives whatever Home hides, with the network when that is shown.
         let (favorites_shown, drives_shown, network_shown, recent_wanted) = {
             let settings = &SettingsStore::global(cx).read(cx).settings;
             (
-                settings.home_shows(HomePart::Favorites),
-                settings.home_shows(HomePart::Drives),
+                !this_pc && settings.home_shows(HomePart::Favorites),
+                this_pc || settings.home_shows(HomePart::Drives),
                 settings.home_shows(HomePart::Network),
-                settings.home_shows(HomePart::Recent),
+                !this_pc && settings.home_shows(HomePart::Recent),
             )
         };
         let show_recent = self.show_recent && recent_wanted;
-        self.nothing_shown = !(favorites_shown || drives_shown || network_shown || show_recent);
+        self.nothing_shown =
+            !this_pc && !(favorites_shown || drives_shown || network_shown || show_recent);
         let quick: Vec<AnyElement> = if favorites_shown {
             self.favorites
                 .iter()
@@ -1906,25 +1960,60 @@ impl Render for HomePage {
         // This PC (#387). Collapsed is not hidden.
         let network_hidden = !network_shown;
         let places = Arc::clone(&self.places);
+        let hidden: Vec<PathBuf> = if this_pc {
+            let store = SettingsStore::global(cx).read(cx);
+            places
+                .iter()
+                .filter(|p| store.settings.is_place_hidden(&p.path))
+                .map(|p| p.path.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut drives: Vec<AnyElement> = places
             .iter()
             .filter(|_| drives_shown)
-            .filter_map(|p| drive_card_space(p, network_hidden).map(|space| (p, space)))
+            .filter(|p| {
+                !this_pc
+                    || (this_pc_place(p, network_hidden) && !hidden.iter().any(|h| h == &p.path))
+            })
+            .filter_map(|p| {
+                let space = if this_pc {
+                    Some(match p.kind {
+                        PlaceKind::Drive { space, .. } => space,
+                        _ => None,
+                    })
+                } else {
+                    drive_card_space(p, network_hidden)
+                };
+                space.map(|space| (p, space))
+            })
             .enumerate()
             .map(|(ix, (p, space))| {
-                let id = ("home-drive", ix);
+                let id = if this_pc {
+                    ("this-pc-place", ix)
+                } else {
+                    ("home-drive", ix)
+                };
                 let path = p.path.clone();
-                // The sidebar's icon and name for a phone.
-                let icon = if p.kind == PlaceKind::Phone {
+                // The sidebar's icon and name for a place under This PC.
+                let icon = if this_pc {
+                    this_pc_icon(p.kind)
+                } else if p.kind == PlaceKind::Phone {
                     Icon::Phone
                 } else {
                     Icon::Drive
+                };
+                let name = if this_pc {
+                    self.card_name(&path, crate::place_names::place_label(&self.names, p))
+                } else {
+                    CardName::Text(p.label.clone())
                 };
                 let card = Self::place_card(
                     id,
                     self.card_picked(id),
                     icon,
-                    CardName::Text(p.label.clone()),
+                    name,
                     None,
                     space,
                     HomeEvent::OpenFolder(p.path.clone()),
@@ -1945,7 +2034,7 @@ impl Render for HomePage {
                 .into_any_element()
             })
             .collect();
-        if drives_shown && !SettingsStore::global(cx).read(cx).settings.recycle_pinned {
+        if drives_shown && !this_pc && !SettingsStore::global(cx).read(cx).settings.recycle_pinned {
             let id = ("home-recycle", 0);
             let card = Self::place_card(
                 id,
@@ -2036,11 +2125,22 @@ impl Render for HomePage {
         let has_quick = !quick.is_empty();
         let has_net = !net.is_empty();
         let page = div()
-            .id("home-scroll")
+            .id(if this_pc {
+                "this-pc-scroll"
+            } else {
+                "home-scroll"
+            })
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             // The focused node the cards are reported under (see `key_spot`).
-            .a11y(gpui::Role::Group, t!("home.title"))
+            .a11y(
+                gpui::Role::Group,
+                if this_pc {
+                    t!("sidebar.this_pc")
+                } else {
+                    t!("home.title")
+                },
+            )
             .on_action(cx.listener(Self::home_left))
             .on_action(cx.listener(Self::home_right))
             .on_action(cx.listener(Self::home_up))
@@ -2082,32 +2182,61 @@ impl Render for HomePage {
                     .pb(theme::s_32())
                     .flex()
                     .justify_center()
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(page_max_w())
-                            .flex()
-                            .flex_col()
+                    .child({
+                        let mut column = div().w_full().max_w(page_max_w()).flex().flex_col();
+                        if this_pc {
+                            // The path bar already says "This PC": its places need no heading.
+                            column = column.child(cards(drives));
+                            if has_net {
+                                column = column
+                                    .child(Self::section(
+                                        t!("home.network"),
+                                        HomePart::Network,
+                                        cx,
+                                    ))
+                                    .child(cards(net));
+                            }
+                        } else {
                             // No heading: the path bar above the page already says "Home" (#479).
-                            .when(has_quick, |d| {
+                            if has_quick {
                                 let title = t!("sidebar.favorites");
-                                d.child(Self::section(title, HomePart::Favorites, cx))
-                                    .child(cards(quick))
-                            })
-                            .when(drives_shown, |d| {
-                                d.child(Self::section(t!("home.drives"), HomePart::Drives, cx))
-                                    .child(cards(drives))
-                            })
-                            .when(has_net, |d| {
-                                d.child(Self::section(t!("home.network"), HomePart::Network, cx))
-                                    .child(cards(net))
-                            })
-                            .when(show_recent, |d| {
-                                d.child(Self::section(t!("home.recent"), HomePart::Recent, cx))
-                                    .child(self.render_recent(cx))
-                            })
-                            .when(self.nothing_shown, |d| d.child(Self::render_nothing(cx))),
-                    ),
+                                column = column
+                                    .child(Self::section(title, HomePart::Favorites, cx))
+                                    .child(cards(quick));
+                            }
+                            if drives_shown {
+                                column = column
+                                    .child(Self::section(
+                                        t!("home.drives"),
+                                        HomePart::Drives,
+                                        cx,
+                                    ))
+                                    .child(cards(drives));
+                            }
+                            if has_net {
+                                column = column
+                                    .child(Self::section(
+                                        t!("home.network"),
+                                        HomePart::Network,
+                                        cx,
+                                    ))
+                                    .child(cards(net));
+                            }
+                            if show_recent {
+                                column = column
+                                    .child(Self::section(
+                                        t!("home.recent"),
+                                        HomePart::Recent,
+                                        cx,
+                                    ))
+                                    .child(self.render_recent(cx));
+                            }
+                            if self.nothing_shown {
+                                column = column.child(Self::render_nothing(cx));
+                            }
+                        }
+                        column
+                    }),
             );
         // The picked card is gone (a favorite removed, a drive unplugged): the ring goes back to
         // the first card, on the next frame.

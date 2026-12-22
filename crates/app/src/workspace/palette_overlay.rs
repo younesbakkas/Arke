@@ -25,6 +25,7 @@ impl Workspace {
         match SettingsStore::global(cx).read(cx).settings.new_tab {
             NewTabAction::GoToFolder => self.show_palette(false, window, cx),
             NewTabAction::Home => self.open_home_tab(window, cx),
+            NewTabAction::ThisPc => self.open_this_pc_tab(window, cx),
             NewTabAction::CurrentFolder => self.new_tab(&NewTab, window, cx),
         }
     }

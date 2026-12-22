@@ -356,8 +356,9 @@ impl Workspace {
             None => {}
         }
         if let Some(page) = self.page_focus(cx) {
-            return ((self.home_open() || self.recycle_open()) && page.is_focused(window))
-                .then_some(Stop::List(0));
+            return ((self.home_open() || self.this_pc_open() || self.recycle_open())
+                && page.is_focused(window))
+            .then_some(Stop::List(0));
         }
         self.tabs[self.active]
             .panes
@@ -412,7 +413,10 @@ impl Workspace {
             return false;
         };
         // The Home page's sections are stops of their own.
-        if now == Stop::List(0) && self.home_open() && self.home_tab_section(forward, cx) {
+        if now == Stop::List(0)
+            && (self.home_open() || self.this_pc_open())
+            && self.home_tab_section(forward, cx)
+        {
             return true;
         }
         let ring = self.stops(cx);
@@ -463,7 +467,7 @@ impl Workspace {
     ) {
         match stop {
             Stop::List(pane) => {
-                if self.home_open() {
+                if self.home_open() || self.this_pc_open() {
                     self.home_enter(forward, cx);
                 }
                 let tab = self.active;
@@ -493,7 +497,7 @@ impl Workspace {
         let drawn = |region: Region| match region {
             Region::Sidebar => sidebar,
             Region::Toolbar => !page,
-            Region::PathBar => !page || self.home_open(),
+            Region::PathBar => !page || self.home_open() || self.this_pc_open(),
             Region::Search => !page || self.shown_page_search(cx).is_some(),
             // Only while an error is up (#795).
             Region::Notice => !page && error,

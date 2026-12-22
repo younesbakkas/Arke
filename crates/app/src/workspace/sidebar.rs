@@ -282,6 +282,8 @@ pub(crate) struct DraggedPin {
 pub(super) struct SidebarProps {
     /// Home is showing: a place being renamed is renamed there, not in the sidebar.
     pub(super) home_open: bool,
+    /// This PC is showing in the active tab.
+    pub(super) this_pc_open: bool,
     /// The Recycle Bin is showing in the active tab: its row is marked like the current folder.
     pub(super) recycle_open: bool,
     /// Settings is showing in the active tab: its button is marked, and clicking it closes it.
@@ -305,6 +307,7 @@ impl SidebarProps {
     /// tab: the folder under it isn't where the user is (#98).
     pub(super) const fn page_shown(&self) -> bool {
         self.home_open
+            || self.this_pc_open
             || self.settings_open
             || self.recycle_open
             || self.whats_new_open
@@ -710,7 +713,7 @@ impl Sidebar {
     /// it instead when it shows) or the folder (which only the tree has a row for).
     fn place_rename_box(&self, path: &Path) -> Option<Entity<TextInput>> {
         let folder = self.place_rename.as_ref().is_some_and(|r| r.folder);
-        if self.props.home_open && !folder {
+        if (self.props.home_open || self.props.this_pc_open) && !folder {
             return None;
         }
         self.place_rename_input(path)
@@ -846,6 +849,9 @@ pub(super) fn location_name(loc: &arke_core::Location) -> String {
         arke_core::Location::Folder(path) => display_name(path),
         arke_core::Location::Page(arke_core::NavPage::Home) => {
             rust_i18n::t!("home.title").into_owned()
+        }
+        arke_core::Location::Page(arke_core::NavPage::ThisPc) => {
+            rust_i18n::t!("sidebar.this_pc").into_owned()
         }
         arke_core::Location::Page(arke_core::NavPage::RecycleBin) => {
             rust_i18n::t!("recycle.title").into_owned()
@@ -1093,6 +1099,7 @@ impl Workspace {
         };
         SidebarProps {
             home_open: self.home_open(),
+            this_pc_open: self.this_pc_open(),
             recycle_open: self.recycle_open(),
             settings_open: self.settings_open(),
             whats_new_open: self.whats_new_open(),

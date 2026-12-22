@@ -63,6 +63,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use arke_core::thumbs::{IconOverlay, Thumbnail};
 use parking_lot::Mutex;
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
@@ -91,6 +92,10 @@ const SPARE_ARG: &str = "--spare";
 /// A menu read longer than this counts as hung (a cold "Send to" takes about 0.7 s), counted from
 /// when the host got to it ([`WholeReads::deadline`]).
 const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long an overlay query waits for its reply before the item keeps no badge. A handler can
+/// be slow the first time it looks at a version control working copy, but must not hold the
+/// media loader forever.
+const OVERLAY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Id of the line a host sends once it has warmed up; requests are numbered from 1.
 const WARM_REPLY: u64 = 0;
 /// Id of the line a host sends, unasked, about a whole menu it has been reading for
@@ -149,6 +154,14 @@ enum HostRequest {
     },
     Release {
         session: u64,
+    },
+    /// The status overlay a registered icon overlay handler gives `path`, answered on a thread of
+    /// its own ([`Reply::IconOverlay`]); read in this host only, never in Arke.
+    IconOverlay {
+        id: u64,
+        path: PathBuf,
+        attributes: u32,
+        px: u32,
     },
     /// The extensions that apply (answered at once, beside a whole menu being read).
     Handlers {
@@ -243,6 +256,9 @@ enum Reply {
         menu: ShellMenu,
         ms: u64,
     },
+    /// The overlay badge of an item (`HostRequest::IconOverlay`): width, height, RGBA as hex
+    /// and the source that reported it; `None` when no handler marks the item.
+    IconOverlay(Option<(u32, u32, String, String)>),
     /// A submenu filled as it is opened.
     Submenu(Vec<ShellMenuEntry>),
     /// A drop for the shell was taken.
@@ -417,7 +433,8 @@ where
                 | HostRequest::DropHandlers { .. }
                 | HostRequest::QueryDropHandler { .. }
                 | HostRequest::FillSubmenu { .. }
-                | HostRequest::OpenWithApps { .. } => continue,
+                | HostRequest::OpenWithApps { .. }
+                | HostRequest::IconOverlay { .. } => continue,
             };
             send_reply(&reply);
         }
@@ -527,7 +544,8 @@ fn start_reader<R: BufRead + Send + 'static>(
                     | HostRequest::DropHandlers { .. }
                     | HostRequest::QueryDropHandler { .. }
                     | HostRequest::FillSubmenu { .. }
-                    | HostRequest::OpenWithApps { .. } => {
+                    | HostRequest::OpenWithApps { .. }
+                    | HostRequest::IconOverlay { .. } => {
                         serve_extension(request, send_reply.clone());
                     }
                     other => {
@@ -611,6 +629,19 @@ fn serve_extension(request: HostRequest, send_reply: impl Fn(&HostReply) + Send 
                     id,
                     crate::platform::context_menu::recommended_apps(&path).map(Reply::OpenWithApps),
                 ),
+                HostRequest::IconOverlay {
+                    id,
+                    path,
+                    attributes,
+                    px,
+                } => {
+                    let icon = crate::platform::context_menu::icon_overlay(&path, attributes, px);
+                    let wire = icon.as_ref().map(encode_icon);
+                    HostReply {
+                        id,
+                        result: Ok(Reply::IconOverlay(wire)),
+                    }
+                }
                 _ => return,
             };
             send_reply(&reply);
@@ -1890,6 +1921,45 @@ pub(crate) fn prewarm() {
 /// Whether the kinds of items right-clicked last may be kept for the next start.
 pub(crate) fn keep_kinds(keep: bool) {
     learned::keep_kinds(keep);
+}
+
+/// The status overlay of the item at `path` (whose file attributes are `attributes`), `px`
+/// pixels wide, read by the shell host's overlay handlers. `None` when none marks it or the
+/// host can't answer in [`OVERLAY_TIMEOUT`]. Call from a background thread.
+pub(crate) fn icon_overlay(path: &Path, attributes: u32, px: u32) -> Option<IconOverlay> {
+    let wait = with_host(|host| {
+        submit(host, |id| HostRequest::IconOverlay {
+            id,
+            path: path.to_path_buf(),
+            attributes,
+            px,
+        })
+    })
+    .ok()?;
+    match wait.recv_timeout(OVERLAY_TIMEOUT).ok()?.ok()? {
+        Reply::IconOverlay(Some((width, height, hex, source))) => {
+            let rgba = arke_core::format::from_hex(&hex)?;
+            (rgba.len() as u64 == u64::from(width) * u64::from(height) * 4).then_some(IconOverlay {
+                picture: Thumbnail {
+                    width,
+                    height,
+                    rgba,
+                },
+                source,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// `icon` in the host's wire form (`Reply::IconOverlay`).
+fn encode_icon(icon: &IconOverlay) -> (u32, u32, String, String) {
+    (
+        icon.picture.width,
+        icon.picture.height,
+        arke_core::format::hex(&icon.picture.rgba),
+        icon.source.clone(),
+    )
 }
 
 /// Reads the Windows context menu for `paths`. Call from a background thread; waits at

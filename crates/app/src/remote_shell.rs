@@ -2145,6 +2145,17 @@ impl Shell for RemoteShell {
         }
         self.inner.icon_resource(path, index, px)
     }
+    fn icon_overlay(
+        &self,
+        path: &Path,
+        attributes: u32,
+        px: u32,
+    ) -> Option<arke_core::thumbs::IconOverlay> {
+        if off_disk(path) {
+            return None;
+        }
+        self.inner.icon_overlay(path, attributes, px)
+    }
     fn shell_menu(
         &self,
         paths: &[PathBuf],

@@ -419,7 +419,7 @@ impl Explorer {
         Self::item_events(ix, place, cx)
             .debug_selector(move || format!("photo-{ix}"))
             .a11y_item(ix, state.selected, self.cursor == Some(ix), || {
-                self.item_a11y_label(entry)
+                self.item_a11y_label(entry, decor)
             })
             .group(group.clone())
             .absolute()

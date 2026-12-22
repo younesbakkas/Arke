@@ -47,8 +47,15 @@ fn window_following(
     shell.extra_places.lock().extend([drive('C'), drive('D')]);
     // The tree opens to the folder: off by default (#416), most of these tests are about it.
     cx.update(|cx| {
-        crate::settings::SettingsStore::global(cx)
-            .update(cx, |s, cx| s.update(|st| st.sidebar_follow = follow, cx));
+        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(
+                |st| {
+                    st.sidebar_follow = follow;
+                    st.sidebar_tree = true;
+                },
+                cx,
+            );
+        });
     });
     let (ws, cx) = setup_workspace_with(cx, fs(), shell, r"C:\work");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());

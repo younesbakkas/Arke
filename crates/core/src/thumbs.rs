@@ -146,6 +146,18 @@ pub fn link_overlay_side(icon: f32) -> f32 {
     icon.min(24. + (icon - 24.) / 3.).min(48.)
 }
 
+/// A shell status overlay for one item: the badge picture a registered icon overlay handler
+/// gives it, and the source that reported it (a version control or cloud sync provider).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IconOverlay {
+    /// The badge picture: cropped to the ink the handler drew, without the transparent square
+    /// around it.
+    pub picture: Thumbnail,
+    /// Who reported it: the cloud sync provider, version control, or handler name when neither
+    /// is known.
+    pub source: String,
+}
+
 /// Photo for the preview: downscaled image, original size (after EXIF rotation), capture info.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Photo {

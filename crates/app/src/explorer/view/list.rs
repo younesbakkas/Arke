@@ -30,7 +30,7 @@ use super::super::{
 };
 use super::accept_drops_into;
 use super::cells::{
-    KnownHere, NamePress, RenamePlace, copy_flash, date_cell, hit_location, kind_icon,
+    KnownHere, NamePress, RenamePlace, StatusBadge, copy_flash, date_cell, hit_location, kind_icon,
     lists_shares, location_box, name_cell, names_in, rename_box_h, row_wash, size_cell,
     video_badge,
 };
@@ -227,16 +227,22 @@ impl Explorer {
 
 impl Explorer {
     /// Screen reader name of an item of the folder shown.
-    pub(super) fn item_a11y_label(&self, entry: &Entry) -> String {
+    pub(super) fn item_a11y_label(&self, entry: &Entry, decor: &Decoration) -> String {
         // As it is shown: a folder's localized name (#370), no extension while they are hidden
         // (#880).
-        self.row_a11y_label(&self.shown_name_of(entry), entry, None)
+        self.row_a11y_label(&self.shown_name_of(entry), entry, None, decor)
     }
 
     /// What a screen reader reads of an item, in every view (#1687): its name as shown, then the
     /// columns the view has, in their order. The views without columns show the name alone, so
     /// that is all they read. `hit`: the item is that search result, with the location shown.
-    fn row_a11y_label(&self, name: &str, entry: &Entry, hit: Option<(&SearchHit, &str)>) -> String {
+    fn row_a11y_label(
+        &self,
+        name: &str,
+        entry: &Entry,
+        hit: Option<(&SearchHit, &str)>,
+        decor: &Decoration,
+    ) -> String {
         // The line a content search found is in the Name column, after the name.
         let found = hit
             .and_then(|(hit, _)| hit.snippet.as_deref())
@@ -244,14 +250,20 @@ impl Explorer {
         let cells = self
             .shown_columns()
             .into_iter()
-            .map(|col| self.cell_a11y_text(col, entry, hit));
+            .map(|col| self.cell_a11y_text(col, entry, hit, decor));
         let parts: Vec<String> = found.into_iter().chain(cells).collect();
         crate::a11y::item_label(name, &parts)
     }
 
     /// What a screen reader reads of `entry`'s cell in `col`: what the column shows, with dates
     /// and sizes in full. Nothing for an empty cell or one still being worked out.
-    fn cell_a11y_text(&self, col: Col, entry: &Entry, hit: Option<(&SearchHit, &str)>) -> String {
+    fn cell_a11y_text(
+        &self,
+        col: Col,
+        entry: &Entry,
+        hit: Option<(&SearchHit, &str)>,
+        decor: &Decoration,
+    ) -> String {
         use super::super::sizes::FolderSize;
         let date =
             |time: Option<SystemTime>| time.map_or_default(|t| self.services.shell.format_time(t));
@@ -271,6 +283,7 @@ impl Explorer {
             Col::Length => self.length_text(entry).to_string(),
             Col::Packed => self.packed_text(entry),
             Col::Ratio => self.ratio_text(entry),
+            Col::Status => decor.status_text().unwrap_or_default(),
             Col::Size if entry.is_dir_like() => {
                 let size = match hit {
                     Some((hit, _)) => self.hit_size(hit),
@@ -519,6 +532,9 @@ impl Explorer {
                 self.compare_mark(&entry.name),
             ))
             .children(decor.state_badge(ix))
+            .when(self.view_mode != ViewMode::Details, |d| {
+                d.children(decor.status_badge(ix))
+            })
     }
 
     /// A row's Name column: checkbox, tree lead, icon and name, as wide as the header's Name
@@ -588,7 +604,7 @@ impl Explorer {
                         d.tooltip(crate::workspace::tooltip(tip))
                     })
                     .a11y_item(ix, is_selected, cursor == Some(ix), || {
-                        self.item_a11y_label(entry)
+                        self.item_a11y_label(entry, &decor)
                     })
                     .map(|row| self.tree_a11y(ix, entry, row, cx))
                     .map(|row| decor.dress(row))
@@ -611,7 +627,7 @@ impl Explorer {
                             .child(self.name_column(ix, entry, rename_input, &decor, cx)),
                     )
                     .when(columns, |d| d.children(Self::column_row_tail(entry)))
-                    .when(cells, |d| d.children(self.detail_cells(entry)))
+                    .when(cells, |d| d.children(self.detail_cells(entry, &decor)))
                     .children(ime_anchor)
                     .into_any_element()
             })
@@ -813,6 +829,53 @@ impl Explorer {
             .collect()
     }
 
+    /// The shell's status overlays of the items `items` of `entries` in `dir` (version control
+    /// status, sync state, ...), once loaded ([`MediaKey::status_overlay`]): the badge a
+    /// registered shell icon overlay handler gives an item, along with the source that reported
+    /// it. Only items on a local disk are asked; each answer is one badge per item, `None` where
+    /// no handler marks it. The shell is asked in the background, one item at a time.
+    pub(crate) fn overlays_for(
+        &mut self,
+        dir: &Path,
+        entries: &[Entry],
+        items: impl Iterator<Item = usize>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Option<StatusBadge>> {
+        if !self.media_is_local(dir, cx) {
+            return Vec::new();
+        }
+        // Overlay handlers draw the badge in a square twice its size (the bottom-left half),
+        // so ask for twice the physical icon's pixels to keep the badge sharp.
+        let px =
+            crate::media::icon_source_px(f32::from(theme::icon()) * 2., self.measured.ui_scale);
+        let keys: Vec<Option<MediaKey>> = items
+            .map(|ix| {
+                entries
+                    .get(ix)
+                    .map(|entry| MediaKey::status_overlay(dir, entry, px))
+            })
+            .collect();
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        let wanted: Vec<MediaKey> = keys.iter().flatten().cloned().collect();
+        if wanted.is_empty() {
+            return vec![None; keys.len()];
+        }
+        let view = cx.entity_id();
+        self.media
+            .update(cx, |media, cx| media.want(view, wanted, cx));
+        let media = self.media.read(cx);
+        keys.iter()
+            .map(|key| {
+                let key = key.as_ref()?;
+                let image = media.get(key)?;
+                let source = media.overlay_source(key).unwrap_or_default();
+                Some(StatusBadge { image, source })
+            })
+            .collect()
+    }
+
     /// Which of the items `items` of `dir`'s listing are known folders (Desktop, Downloads...),
     /// drawn with Arke's icon for them (#915): the current user's, by path wherever they are
     /// ([`KnownHere`]), and others (another profile's, an old install's) by what their
@@ -933,8 +996,9 @@ impl Explorer {
     /// and its cloud state or lock.
     pub(super) fn corner_marks(&self, ix: usize, entry: &Entry, decor: &Decoration) -> Option<Div> {
         let compared = super::super::compare::compare_badge(self.compare_mark(&entry.name));
+        let status = decor.status_on_tile(ix);
         let state = decor.state_on_tile(ix);
-        (compared.is_some() || state.is_some()).then(|| {
+        (compared.is_some() || status.is_some() || state.is_some()).then(|| {
             div()
                 .debug_selector(move || format!("corner-marks-{ix}"))
                 .absolute()
@@ -944,6 +1008,7 @@ impl Explorer {
                 .items_center()
                 .gap(theme::s_4())
                 .children(compared)
+                .children(status)
                 .children(state)
         })
     }
@@ -1036,7 +1101,7 @@ impl Explorer {
                             (focused && cursor == Some(ix)).then(|| self.ime_anchor_probe());
                         Self::item_shell(ix, is_selected, is_cursor, focused, drops, cx)
                             .a11y_item(ix, is_selected, cursor == Some(ix), || {
-                                self.item_a11y_label(entry)
+                                self.item_a11y_label(entry, &decor)
                             })
                             .relative()
                             .group(Self::check_group(ix))
@@ -1598,7 +1663,7 @@ impl Explorer {
             .then(|| self.item_checkbox(ix, is_selected, cx));
         self.row_shell(ix, is_selected, is_cursor, focused, cx)
             .a11y_item(ix, is_selected, cursor == Some(ix), || {
-                self.row_a11y_label(&name, entry, Some((hit, location.as_str())))
+                self.row_a11y_label(&name, entry, Some((hit, location.as_str())), decor)
             })
             .map(|row| decor.dress(row))
             // The Name column, as wide as the header's. A content match shows its line
@@ -1642,7 +1707,20 @@ impl Explorer {
                                     .child(SharedString::from(line))
                             }))
                             // At the end of the column, where Details has it.
-                            .children(decor.state_badge(ix).map(gpui::Styled::ml_auto)),
+                            .children({
+                                let status = decor.status_badge(ix);
+                                let state = decor.state_badge(ix);
+                                (status.is_some() || state.is_some()).then(|| {
+                                    div()
+                                        .ml_auto()
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .gap(theme::s_6())
+                                        .children(status)
+                                        .children(state)
+                                })
+                            }),
                     ),
             )
             .child(Self::location_cell(ix, &hit.rel, location, cx))

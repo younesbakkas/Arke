@@ -454,6 +454,7 @@ scaled!(filter_menu_w, 208.);
 scaled!(col_name, 240.);
 scaled!(col_name_max, 480.);
 scaled!(col_modified, 140.);
+scaled!(col_sync_status, 120.);
 scaled!(col_type, 130.);
 scaled!(col_size, 84.);
 scaled!(col_extension, 72.);
