@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! 7z, decoded in-process by sevenz-rust2.
 //!
 //! Chosen over Windows' tar.exe because 7z stores names as UTF-16 and this keeps them exact (tar.exe

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Windows submenus that are filled only when they are opened.
 //!
 //! The Windows menu is read up front, and each submenu is asked to fill itself then. An extension
@@ -61,7 +65,7 @@ pub(crate) struct Filled {
 
 impl ContextMenu {
     /// The entries at `level`, to change.
-    fn level_mut(&mut self, level: usize) -> Option<&mut Vec<MenuEntry>> {
+    pub(super) fn level_mut(&mut self, level: usize) -> Option<&mut Vec<MenuEntry>> {
         let mut entries = &mut self.entries;
         for &ix in self.open.iter().take(level) {
             match entries.get_mut(ix) {
@@ -73,7 +77,7 @@ impl ContextMenu {
     }
 
     /// The rows below the row path `path` (row indexes from the top level).
-    fn rows_at_mut(&mut self, path: &[usize]) -> Option<&mut Vec<MenuEntry>> {
+    pub(super) fn rows_at_mut(&mut self, path: &[usize]) -> Option<&mut Vec<MenuEntry>> {
         let mut entries = &mut self.entries;
         for &ix in path {
             match entries.get_mut(ix) {
@@ -343,11 +347,11 @@ impl Explorer {
         // A pinned submenu opened while it was drawn ahead of its source, now in: filled as if
         // it had just been opened (#88).
         let open_pin = self.context_menu.open.as_ref().and_then(|m| {
-            let ix = *m.open.first()?;
-            m.is_pinned_row(ix).then_some(ix)
+            let level = m.open_pin()?;
+            Some((level, m.open[level]))
         });
-        if let Some(ix) = open_pin {
-            self.fill_lazy_submenu(0, ix);
+        if let Some((level, ix)) = open_pin {
+            self.fill_lazy_submenu(level, ix);
         }
         let pinned = SettingsStore::global(cx)
             .read(cx)

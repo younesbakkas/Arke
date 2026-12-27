@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! In-memory file system for tests. It can:
 //! - delay a directory (slow network drive)
 //! - hang a directory until `release` (disconnected SMB share)
@@ -211,6 +215,11 @@ impl FakeFs {
     /// Sets file content for `read`. `hang` works on file paths too.
     pub fn set_content(&self, path: impl Into<PathBuf>, bytes: Vec<u8>) {
         self.state.lock().contents.insert(path.into(), bytes);
+    }
+
+    /// Makes `read` of `path` fail until it has content again; it stays listed.
+    pub fn clear_content(&self, path: impl AsRef<Path>) {
+        self.state.lock().contents.remove(path.as_ref());
     }
 
     /// Makes every read of `path` sleep for `delay` first.

@@ -5,9 +5,9 @@
 # Translations in the locale files are other languages, not English typos (the English lines are
 # still checked).
 extend-ignore-re = [
-  "(?m)^  (ja|de|es|pt-BR|ru|fr|ko|th|vi|it|pl|uk): .*$",
+  "(?m)^  (ja|de|es|pt-BR|ru|fr|ko|th|vi|it|pl|uk|sk|cs): .*$",
   # The installer's own lines in other languages (installer/arke.iss, `de.KeepSettings=...`)
-  "(?m)^(ja|de|es|ptbr|ru|fr|ko|th|vi|it|pl|uk)\\.[A-Za-z0-9]+=.*$",
+  "(?m)^(ja|de|es|ptbr|ru|fr|ko|th|vi|it|pl|uk|sk|cs)\\.[A-Za-z0-9]+=.*$",
 ]
 
 [default.extend-words]

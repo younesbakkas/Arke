@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! "Get access permanently" for a folder the user has no permission to open (#1069, #1085), as
 //! File Explorer's Continue does.
 //!
@@ -52,14 +56,35 @@ use windows::Win32::Security::{
     SUB_CONTAINERS_AND_OBJECTS_INHERIT, UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
 use windows::Win32::Storage::FileSystem::{
-    FILE_ALL_ACCESS, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, FILE_LIST_DIRECTORY,
-    GetFileAttributesW, INVALID_FILE_ATTRIBUTES, SYNCHRONIZE,
+    FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS, FILE_ATTRIBUTE_HIDDEN,
+    FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, GetFileAttributesW,
+    INVALID_FILE_ATTRIBUTES, SYNCHRONIZE,
 };
 use windows::core::{PCWSTR, PWSTR};
 
 /// `NT SERVICE\TrustedInstaller`, the account Windows' servicing (Windows Modules Installer)
 /// owns its files as.
 const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+
+/// The refusal, when `folder`'s permissions keep the user from making files (`files`) or folders
+/// (`folders`) in it: it is opened for those rights alone, which writes nothing. `None` when they
+/// don't, and when it can't be told (the folder is gone).
+pub fn refuses_new(folder: &Path, files: bool, folders: bool) -> Option<std::io::Error> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let mut rights = 0;
+    if files {
+        rights |= FILE_ADD_FILE.0;
+    }
+    if folders {
+        rights |= FILE_ADD_SUBDIRECTORY.0;
+    }
+    std::fs::OpenOptions::new()
+        .access_mode(rights)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(folder)
+        .err()
+        .filter(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+}
 
 /// How a local folder that couldn't be listed stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -335,6 +360,15 @@ mod tests {
             Some(Why::TrustedInstaller)
         );
         assert!(!owned_by_trusted_installer(&std::env::temp_dir()));
+    }
+
+    /// The folder for temporary files takes anything new. (What an administrator's own test run is
+    /// refused can't be told here.)
+    #[test]
+    fn a_folder_of_the_users_own_refuses_nothing_new() {
+        let temp = std::env::temp_dir();
+        assert!(refuses_new(&temp, true, true).is_none());
+        assert!(refuses_new(&temp.join("arke-not-there"), true, true).is_none());
     }
 
     /// Hidden and System decide first, then the owner, then the place.

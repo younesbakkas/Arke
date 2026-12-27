@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! View options flyout, opened from the chevron at the end of the view switcher (in split panes,
 //! where the switcher is hidden, from a button showing the current view). Like the Files app's
 //! layout flyout, it gathers everything about how the folder is shown:
@@ -17,8 +21,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, MouseButton, MouseDownEvent, Pixels, Window, anchored,
-    deferred, div, point, prelude::*, px, svg,
+    AnyElement, App, ClickEvent, Context, MouseButton, MouseDownEvent, Pixels, SharedString,
+    Window, anchored, deferred, div, point, prelude::*, px, svg,
 };
 use rust_i18n::t;
 
@@ -32,7 +36,7 @@ use crate::workspace::TooltipBelowExt as _;
 
 /// Wide enough for the five layouts' names side by side.
 fn panel_w() -> gpui::Pixels {
-    crate::theme::scaled_px(320.)
+    crate::theme::width_for_text(320.)
 }
 
 /// The layouts, in the order the flyout and the view switcher show them.
@@ -356,7 +360,7 @@ impl Explorer {
             .shadow(theme::elev_3())
             .text_size(theme::fs_14())
             .text_color(theme::text())
-            .child(section_label(t!("view.layout")))
+            .child(section_label("vo-layout-title", t!("view.layout")))
             .child(layouts)
             .children(size_block)
             .child(div().my(theme::s_4()).h(px(1.)).bg(theme::line()))
@@ -405,12 +409,18 @@ impl Explorer {
                     .flex()
                     .items_center()
                     .px(theme::s_8())
-                    .child(div().flex_1().child(title.to_string()))
+                    .child(div().flex_1().child(crate::a11y::readable(
+                        "vo-icon-size-title",
+                        title.to_string(),
+                    )))
                     .child(
                         div()
                             .text_size(theme::fs_12())
                             .text_color(theme::text_muted())
-                            .child(value.to_string()),
+                            .child(crate::a11y::readable(
+                                "vo-icon-size-value",
+                                value.to_string(),
+                            )),
                     ),
             )
             .child(
@@ -460,13 +470,13 @@ const fn view_icon(mode: ViewMode) -> Icon {
     }
 }
 
-pub(super) fn section_label(text: impl Into<String>) -> impl IntoElement {
+fn section_label(id: &'static str, text: std::borrow::Cow<'static, str>) -> impl IntoElement {
     div()
         .px(theme::s_8())
         .pt(theme::s_4())
         .text_size(theme::fs_12())
         .text_color(theme::text_muted())
-        .child(text.into())
+        .child(crate::a11y::readable(id, text.into_owned()))
 }
 
 /// One layout in the flyout: icon over its name, the current one raised like the switcher's thumb.
@@ -583,11 +593,10 @@ fn density_block(density: Density, marks: [Mark; 3]) -> AnyElement {
         .flex_col()
         .gap(theme::s_6())
         .pt(theme::s_8())
-        .child(
-            div()
-                .px(theme::s_8())
-                .child(t!("view.density").into_owned()),
-        )
+        .child(div().px(theme::s_8()).child(crate::a11y::readable(
+            "vo-density-title",
+            t!("view.density").into_owned(),
+        )))
         .child(
             crate::components::Segmented::new()
                 .into_div()
@@ -629,12 +638,10 @@ fn toggle_row(
             None,
         ),
     };
-    // The switch is named after the row for screen readers (#322).
-    let a11y = crate::a11y::active();
-    let spoken = desc
-        .as_ref()
-        .map(|d| gpui::SharedString::from(d.to_string()));
-    div()
+    let label = SharedString::from(label.into_owned());
+    let desc = desc.map(|desc| SharedString::from(desc.into_owned()));
+    let part = |of: &str| SharedString::from(format!("{id}-{of}"));
+    let row = div()
         .flex()
         .items_center()
         .gap(theme::s_8())
@@ -642,28 +649,23 @@ fn toggle_row(
         .px(theme::s_8())
         .py(theme::s_4())
         .rounded(theme::r_4())
-        .when(ring, |d| d.shadow(crate::theme::focus_ring()))
-        .when(a11y, |d| {
-            d.child(crate::a11y::described_scope(
-                gpui::SharedString::from(label.to_string()),
-                spoken,
-            ))
-        })
-        .child(
+        .when(ring, |d| d.shadow(crate::theme::focus_ring()));
+    crate::a11y::read_row(row, Some(part("words")), &label, desc.clone(), |row| {
+        row.child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(label.into_owned())
+                .child(label.clone())
                 .children(desc.map(|desc| {
                     div()
                         .text_size(theme::fs_12())
                         .text_color(theme::text_subtle())
-                        .child(desc.into_owned())
+                        .child(desc)
                 })),
         )
-        .children(shortcut.map(crate::components::Keycap::new))
+        .children(shortcut.map(|key| crate::components::Keycap::new(key).readable(part("key"))))
         .child(
             div().flex_none().child(match switch {
                 // The folder's own (#478), not a setting.
@@ -676,8 +678,8 @@ fn toggle_row(
                 _ => crate::workspace::flyout_switch(id, on, move |s| switch.flip(s), claim),
             }),
         )
-        .when(a11y, |d| d.child(crate::a11y::end_label_scope()))
-        .into_any_element()
+    })
+    .into_any_element()
 }
 
 fn set(cx: &mut App, f: impl FnOnce(&mut Settings)) {

@@ -322,4 +322,8 @@ hermana; búsquela la próxima vez que vea uno doble. El nombre es también un g
 [AGPL-3.0](LICENSE). Los avisos de terceros están en [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md),
 y los textos de licencia de las dependencias en [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
+Puede hacer un fork de Arke y modificarlo. Si publica una versión modificada, conserve el aviso de
+copyright, indique que está modificada y dele un nombre y un logotipo propios: consulte
+[NOTICE](NOTICE) y [TRADEMARK.md](TRADEMARK.md).
+
 Copyright © 2026 Koimsurai ([NOTICE](NOTICE))

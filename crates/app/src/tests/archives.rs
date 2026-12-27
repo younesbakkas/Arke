@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests: a folder in an archive, and what is in it, at every way into and out of the app.
 //!
 //! Phones came to each of these places one bug report at a time. [`ENTRIES`] lists them all with
@@ -591,6 +595,25 @@ fn an_archive_opens_as_its_type_does(cx: &mut TestAppContext) {
     world.assert_kept_in(cx);
 }
 
+/// With Settings' "Open archives as folders" (#2069) the program chosen for the type is passed
+/// over, and only then.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn the_setting_goes_into_every_archive(cx: &mut TestAppContext) {
+    let world = World::new();
+    let (_ws, view, cx) = world.window(cx, r"C:\t");
+    let opened = || world.shell.opened.lock().clone();
+    click_drawn(cx, "name:pack.7z");
+    cx.simulate_keystrokes("enter");
+    wait_shell_in(cx, "its program has it", || opened().len() == 1);
+
+    super::favorites::change(cx, |st| st.archives_as_folders = true);
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, &view, "into it", loaded(ROOTS[1]));
+    assert_eq!(opened().len(), 1);
+}
+
 /// A tab for an archive Arke goes into, by the ways a folder gets one; none for the others.
 #[gpui::test]
 #[cfg_attr(not(windows), ignore = "written with Windows paths")]
@@ -1071,7 +1094,7 @@ fn favorites_the_shelf_and_home(cx: &mut TestAppContext) {
         go(&view, cx, r"C:\t\docs");
         view.update(cx, |v, cx| {
             v.error = None;
-            v.shelf_to_here(false, cx);
+            whole_shelf_to_here(v, false, cx);
         });
         wait_until(cx, &view, "the shelf says so", |v| {
             v.error
@@ -1089,16 +1112,11 @@ fn favorites_the_shelf_and_home(cx: &mut TestAppContext) {
 #[test]
 #[cfg_attr(not(windows), ignore = "written with Windows paths")]
 fn an_archive_has_the_same_icon_as_a_folder_and_as_a_file() {
-    use arke_core::file_look::Look;
-    use arke_core::filetype::kind_for_extension;
-    let look = |path: &str| crate::assets::archive_look(Path::new(path));
-    let zip = Look::of(kind_for_extension("zip"), "zip");
-    let seven = Look::of(kind_for_extension("7z"), "7z");
-    assert_ne!(zip, seven, "told apart in the list");
-    assert_eq!(look(ROOTS[0]), Some(zip));
-    assert_eq!(look(ROOTS[1]), Some(seven));
+    let archive = |path: &str| crate::assets::archive_type(Path::new(path));
+    assert_eq!(archive(ROOTS[0]).as_deref(), Some("zip"));
+    assert_eq!(archive(ROOTS[1]).as_deref(), Some("7z"));
     for folder in [format!("{}/photos", ROOTS[0]), r"C:\t\docs".to_owned()] {
-        assert_eq!(look(&folder), None, "{folder}");
+        assert_eq!(archive(&folder), None, "{folder}");
     }
 }
 
@@ -1222,6 +1240,12 @@ fn an_archive_tells_more_of_its_items(cx: &mut TestAppContext) {
         let shown = columns(cx);
         assert_eq!(shown.ends_with(&Col::OF_ZIP), zip, "{shown:?}");
         assert_eq!(row_text(cx, "a.txt").ends_with("75%"), zip);
+        if zip {
+            // Their numbers are as large as the other details (#2752).
+            let mut line = |cell| cx.debug_bounds(cell).expect("drawn").size.height;
+            let other = line("cell-type");
+            assert_eq!([line("cell-packed"), line("cell-ratio")], [other; 2]);
+        }
 
         // A folder has one with "Calculate folder sizes" on, without a walk.
         let photos = row_text(cx, "photos");
@@ -1397,7 +1421,11 @@ fn searching_sorting_and_views(cx: &mut TestAppContext) {
         go(&view, cx, root);
         let columns = view.update(cx, |v, _| v.sort_columns());
         assert!(columns.contains(&SortColumn::Size));
-        for unread in [SortColumn::Created, SortColumn::Dimensions] {
+        for unread in [
+            SortColumn::Created,
+            SortColumn::Dimensions,
+            SortColumn::Bitrate,
+        ] {
             assert!(!columns.contains(&unread), "{unread:?} is not offered");
         }
         for command in [

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests: drives that go away without a notice (#1782), as one a program mounted and
 //! unmounts itself. What Home and the sidebar list, and the tabs on the drive, follow.
 
@@ -83,6 +87,31 @@ fn a_drive_gone_without_a_notice_leaves_with_its_tabs_on_coming_back(cx: &mut Te
     assert!(view.update(cx, |v, _| lists(r"C:\")(v)), "C: stays");
     let home = home_folder().to_string_lossy().into_owned();
     wait_until(cx, &view, "its tab is off the drive", loaded(&home));
+}
+
+/// #1972: a mapped drive that is disconnected but still remembered stays in the lists; the tabs on
+/// it leave, as there is nothing to read there.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "Windows drive letters")]
+fn a_mapped_drive_that_is_disconnected_stays_listed_without_its_tabs(cx: &mut TestAppContext) {
+    /// `GetDriveTypeW`'s numbers for a network drive and for a letter with no root.
+    const REMOTE: u32 = 4;
+    const NO_ROOT: u32 = 1;
+    let set_z = |shell: &FakeShell, kind: u32| {
+        *shell.drives.lock() = Some(vec![
+            (PathBuf::from(r"C:\"), FIXED),
+            (PathBuf::from(r"Z:\"), kind),
+        ]);
+    };
+    let (shell, _ws, view, cx) = window_with_z(cx, r"Z:\films");
+    set_z(&shell, REMOTE);
+    come_back(cx, &shell);
+    assert!(view.update(cx, |v, _| loaded(r"Z:\films")(v)), "tab stays");
+    set_z(&shell, NO_ROOT);
+    come_back(cx, &shell);
+    let home = home_folder().to_string_lossy().into_owned();
+    wait_until(cx, &view, "its tab is off the drive", loaded(&home));
+    assert!(view.update(cx, |v, _| lists(r"Z:\")(v)), "Z: stays listed");
 }
 
 /// A drive that can't be read now (slow, or its server is away) still has its letter: it and its

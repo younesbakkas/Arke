@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests for the "show More options in the menu itself" switch (`explorer/menu/windows_menu.rs`):
 //! the Windows menu's items in the main menu in place of the "More options" row, empty rows that
 //! hold their place while they are read, and the strip about pins, shown once.
@@ -402,6 +406,110 @@ fn the_next_menu_opens_with_the_items_it_had(cx: &mut TestAppContext) {
     assert_eq!(rows(&view, cx), before, "and once they are");
 }
 
+/// The host read a menu of `kind` to warm up, of the file `item`, with a "Copy", 7-Zip's row, one
+/// blocked for File Explorer, and `items`.
+fn warmed(kind: &str, item_name: &str, items: Vec<ShellMenuEntry>) {
+    const BLOCKED: &str = "{11111111-2222-3333-4444-555555555555}";
+    let with_verb = |id, label: &str, verb: &str| ShellMenuEntry::Item {
+        access: None,
+        id,
+        verb: Some(verb.into()),
+        label: label.into(),
+        enabled: true,
+        checked: false,
+        default: false,
+        icon: None,
+    };
+    let mut entries = vec![
+        with_verb(90, "Copy", "copy"),
+        with_verb(91, "Blocked one", BLOCKED),
+        item(92, "Compress with 7-Zip"),
+        ShellMenuEntry::Separator,
+    ];
+    entries.extend(items);
+    let menu = crate::shell::ShellMenu {
+        session: 1,
+        entries,
+        partial: false,
+        filling: Vec::new(),
+    };
+    let blocked = [BLOCKED.trim_matches(['{', '}']).to_owned()];
+    let path = Path::new(r"C:\warm").join(item_name);
+    crate::explorer::learn_warmed_menu(kind, &path, menu, &blocked);
+}
+
+/// #2394: the first menu of a type of file nobody right-clicked yet has the items every file's
+/// menu has, as the menus read ahead had them, and no empty rows. Once it is read, the rows of the
+/// ones this type doesn't have go; one picked before that runs, wherever its row is by then.
+#[gpui::test]
+fn the_first_menu_of_a_type_opens_with_the_items_of_every_file(cx: &mut TestAppContext) {
+    let sent = |items| ShellMenuEntry::Submenu {
+        access: None,
+        label: "Send to".into(),
+        enabled: true,
+        icon: None,
+        children: items,
+        lazy: None,
+    };
+    let common = || {
+        let desktop = vec![item(93, "Desktop")];
+        vec![item(94, "Sign item"), item(95, "Weigh it"), sent(desktop)]
+    };
+    warmed("*", "item", common());
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\x", vec![file("a.txt", 1), file("b.pack", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\x");
+    wait_until(cx, &view, "load", loaded(r"C:\x"));
+    expand(cx, None, true);
+    *shell.extra_menu.lock() = vec![item(41, "Weigh it")];
+
+    let go = hold(&shell);
+    right_click(&view, cx, Some(0));
+    let shown = rows(&view, cx);
+    let first = at(&shown, "Compress with 7-Zip");
+    // The name of the file it was read of isn't in it.
+    assert_eq!(
+        texts(&shown)[first..first + 5],
+        [
+            "Compress with 7-Zip",
+            "—",
+            "Sign …",
+            "Weigh it",
+            "Send to ›"
+        ],
+        "{shown:?}"
+    );
+    assert!(!texts(&shown).contains(&"Blocked one"), "{shown:?}");
+    let_go(&shell, &go, &view, cx);
+    let now = rows(&view, cx);
+    assert!(!texts(&now).contains(&"Sign …"), "gone: {now:?}");
+    for (label, _) in shown.iter().filter(|(label, _)| label != "Sign …") {
+        assert!(texts(&now).contains(&label.as_str()), "{label}: {now:?}");
+    }
+    assert!(now[at(&now, "Weigh it")].1, "{now:?}");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    // Its own items are known now.
+    let go = hold(&shell);
+    right_click(&view, cx, Some(0));
+    assert!(!texts(&rows(&view, cx)).contains(&"Sign …"));
+    let_go(&shell, &go, &view, cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    let go = hold(&shell);
+    right_click(&view, cx, Some(1));
+    super::popup_menus::highlight_row(cx, "Weigh it");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(shell.shell_invoked.lock().is_empty(), "not read yet");
+    *shell.menu_gate.lock() = None;
+    let _ = go.send(());
+    wait_shell_in(cx, "it runs", || !shell.shell_invoked.lock().is_empty());
+    assert_eq!(shell.shell_invoked.lock()[0].1, 41);
+}
+
 /// What a menu had is known for that kind of item, not for every file.
 #[gpui::test]
 fn each_kind_of_item_has_items_of_its_own(cx: &mut TestAppContext) {
@@ -601,6 +709,71 @@ fn an_item_left_out_in_settings_is_not_in_the_menu(cx: &mut TestAppContext) {
     whole_in(&view, cx);
     let all = rows(&view, cx);
     assert!(texts(&all).contains(&"Sign it"), "{all:?}");
+}
+
+/// #2445: two programs' commands of one name. Pinning takes one of them to the top and leaves
+/// the other in the menu, and the pin stays on its command when their order changes.
+#[gpui::test]
+fn a_pin_takes_one_of_two_commands_of_one_name(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\x", vec![file("a.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\x");
+    wait_until(cx, &view, "load", loaded(r"C:\x"));
+    expand(cx, None, true);
+    let export = |id: u32, verb: &str| ShellMenuEntry::Item {
+        id,
+        verb: Some(verb.into()),
+        label: "Export".into(),
+        access: None,
+        enabled: true,
+        checked: false,
+        default: false,
+        icon: None,
+    };
+    // The exports in the menu, top first: the first one is the pinned row.
+    let exports = |view: &Entity<Explorer>, cx: &mut VisualTestContext| {
+        let commands = view.update(cx, |v, _| {
+            let menu = v.context_menu.open.as_ref()?;
+            Some(menu.commands())
+        });
+        (commands.unwrap_or_default().into_iter())
+            .filter(|c| matches!(c, MenuCommand::Shell(17 | 42)))
+            .collect::<Vec<_>>()
+    };
+    // Pinned before verbs were noted: on the first of the two.
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| st.menu_pinned = vec!["Export".to_owned()], cx);
+        });
+    });
+
+    *shell.extra_menu.lock() = vec![export(17, "a.export"), export(42, "b.export")];
+    right_click(&view, cx, Some(0));
+    whole_in(&view, cx);
+    assert_eq!(
+        exports(&view, cx),
+        [MenuCommand::Shell(17), MenuCommand::Shell(42)]
+    );
+
+    // The pin on the other one moves there.
+    view.update(cx, |v, cx| {
+        v.toggle_row_pin("Export", Some("b.export"), cx);
+    });
+    assert_eq!(
+        exports(&view, cx),
+        [MenuCommand::Shell(42), MenuCommand::Shell(17)]
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    *shell.extra_menu.lock() = vec![export(42, "b.export"), export(17, "a.export")];
+    right_click(&view, cx, Some(0));
+    whole_in(&view, cx);
+    assert_eq!(
+        exports(&view, cx),
+        [MenuCommand::Shell(42), MenuCommand::Shell(17)]
+    );
 }
 
 /// Clicks row `ix` of the open menu with the mouse.
@@ -823,6 +996,43 @@ fn a_command_read_on_its_own_keeps_its_place(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(rows(&view, cx), before, "once, and in its place");
+}
+
+/// #2538: with every item of the other programs turned off, nothing stands for them in the main
+/// menu, no words and no second line. "More options", opened on purpose, still says it.
+#[gpui::test]
+fn nothing_is_said_where_there_are_no_other_items(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\x", vec![file("a.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\x");
+    wait_until(cx, &view, "load", loaded(r"C:\x"));
+    expand(cx, None, true);
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+            let off = ["Compress with 7-Zip", "Send to"].map(|name| format!("item:{name}"));
+            s.update(|st| st.menu_hidden = off.into(), cx);
+        });
+    });
+    // The first menu doesn't know them, the second one does from the start.
+    for _ in 0..2 {
+        right_click(&view, cx, Some(0));
+        whole_in(&view, cx);
+        cx.run_until_parked();
+        let labels = menu_labels(&view, cx).unwrap_or_default();
+        assert!(
+            !labels.contains(&t!("menu.no_more_options").into_owned()),
+            "{labels:?}"
+        );
+        let props = labels.iter().position(|l| *l == *t!("menu.properties"));
+        let after = &labels[props.expect("Arke's own rows are there") + 1..];
+        assert!(
+            matches!(after, [line, buttons] if line == "—" && buttons.starts_with('[')),
+            "{labels:?}"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
 }
 
 /// The old line at the end of "More options" is not there once the items are in the main menu.

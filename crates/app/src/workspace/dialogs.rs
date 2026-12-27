@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The dialogs the window opens over its tabs: Arke's own network sign-in and connect dialog, and
 //! the password of an archive being extracted (#346) or looked into (#515), asked for one archive
 //! after another when several want one (#407).
@@ -212,9 +216,7 @@ impl Workspace {
         match slot.wanted {
             Wanted::Extract(view, ask) => {
                 if password.is_some() {
-                    view.update(cx, |v, cx| {
-                        v.extract_archive(ask.archive, ask.here, password, cx);
-                    });
+                    view.update(cx, |v, cx| v.extract_with(ask, password, cx));
                 }
             }
             Wanted::Answer(question) => {
@@ -243,9 +245,13 @@ impl Workspace {
     ) {
         let view = self.active_view().clone();
         let ask = PasswordAsk {
+            parent: archive
+                .parent()
+                .map_or_default(std::path::Path::to_path_buf),
             archive,
             here: false,
             wrong: false,
+            as_admin: false,
         };
         self.ask_password(&view, &ask, window, cx);
     }
@@ -287,6 +293,13 @@ impl Workspace {
                     .as_ref()
                     .map_or_else(|| self.active_view().clone(), |(view, _)| view.clone());
                 if let Some((view, path)) = slot.after {
+                    // Where shares are mounted as folders (Linux), the address opens in the one
+                    // the share has now.
+                    let shell = &self.services.shell;
+                    let path = match path.to_str().filter(|_| shell.mounts_smb()) {
+                        Some(address) => shell.smb_folder(address).unwrap_or(path),
+                        None => path,
+                    };
                     view.update(cx, |v, cx| {
                         v.navigate(path, arke_core::NavKind::New, cx);
                     });

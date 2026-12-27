@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Texts built into the exe compressed (`build.rs`): the interface texts of `locales/*.yml`, the
 //! changelogs and the license texts. Each is unpacked when something first asks for it.
 //!

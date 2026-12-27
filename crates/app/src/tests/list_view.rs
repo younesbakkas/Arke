@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The List view (#364), as File Explorer's List: small icons and names running down a column and
 //! on into the next, the list scrolling sideways (the vertical wheel too), Left and Right between
 //! the columns, only the columns in view drawn, the marquee, dragging, and the view remembered per
@@ -127,6 +131,37 @@ fn only_the_columns_in_view_are_drawn(cx: &mut TestAppContext) {
     assert_eq!(cursor(&view, cx), Some(0));
     assert!(row(cx, 0).is_some());
     assert_eq!(view.update(cx, |v, _| v.list_scroll_for_test()).x, px(0.));
+}
+
+/// A mouse wheel set in Windows to scroll one screen at a time does that, in the list's rows and
+/// sideways in its columns, and doesn't jump to the end (#2660).
+#[gpui::test]
+fn a_wheel_set_to_a_screen_at_a_time_scrolls_one(cx: &mut TestAppContext) {
+    let (view, cx) = open_list(cx, numbered(6000));
+    let turn = |cx: &mut VisualTestContext, notches: f32| {
+        let list = view.update(cx, |v, _| v.list_bounds_for_test());
+        cx.simulate_event(ScrollEvent {
+            position: list.center(),
+            delta: ScrollDelta::Lines(point(0., -notches * u32::MAX as f32)),
+            ..ScrollEvent::default()
+        });
+        cx.run_until_parked();
+        (list, view.update(cx, |v, _| v.list_scroll_for_test()))
+    };
+    let within = |moved: Pixels, page: Pixels| moved > page * 0.8 && moved <= page;
+
+    let (list, scrolled) = turn(cx, 1.);
+    assert!(within(-scrolled.x, list.size.width), "{scrolled:?}");
+    turn(cx, -1.);
+
+    view.update(cx, |v, cx| v.pick_view_mode(ViewMode::Details, cx));
+    cx.run_until_parked();
+    let (list, one) = turn(cx, 1.);
+    assert!(within(-one.y, list.size.height), "{one:?} of {list:?}");
+    // A wheel that turns by less than a notch scrolls that much of a screen.
+    let (_, half) = turn(cx, 0.5);
+    let more = one.y - half.y;
+    assert!((more + one.y * 0.5).abs() < px(1.), "{one:?} then {half:?}");
 }
 
 /// The vertical mouse wheel scrolls the columns sideways, as in File Explorer.

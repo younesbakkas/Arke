@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Drag to reorder, as the sidebar's favorites do: the item taken leaves its place empty while a
 //! copy of it follows the pointer, the others slide to their new places as the order changes
 //! under the drag ([`crate::motion::Flip`]), and the order is the list's own from the first move.

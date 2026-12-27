@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! A folder listed before the pane that will show it exists ([`ListAhead`]): making a window, and
 //! on a cold start the graphics device, takes longer than listing most folders.
 

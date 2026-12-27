@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Icons of the desktop's icon theme, found as the freedesktop Icon Theme Specification says: in
 //! the theme the user chose (GNOME's setting, read through the desktop portal; KDE's
 //! `kdeglobals`), then the themes it inherits from, then `hicolor`, then the loose icons of

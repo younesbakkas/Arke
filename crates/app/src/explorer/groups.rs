@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Group-by view (off by default). The details view splits into sections, each with a header
 //! row: by the sort column, or by another column picked under "Group by" (#402). Each folder has
 //! its own grouping (`explorer/folder_view.rs`, #478); the setting is the default.
@@ -55,14 +59,23 @@ pub(crate) struct Grouping {
 impl Grouping {
     /// Whether `folders_own` changes anything in a list sorted by `sort` and grouped this way, for
     /// the choice to be offered: where folders would go into the groups. By another column they
-    /// form a group anyway, so it only counts while they are mixed with files: by the sort's own
-    /// column they then stand among the files, and by another one their group comes first, where a
-    /// descending sort would put it last.
+    /// form a group anyway, so it only counts while they are mixed with files: their group then
+    /// comes first, where a descending sort would put it last, and in a list sorted by type and
+    /// grouped by it, it is where its name puts it.
     pub(crate) fn folders_own_counts(self, sort: &SortSpec) -> bool {
         let column = self.by.unwrap_or(sort.column);
-        self.on
-            && (column.groups_folders()
-                || (sort.mixed && (column == sort.column || !sort.folders_lead())))
+        let by_type = column == SortColumn::Type && sort.column == SortColumn::Type;
+        self.on && (column.groups_folders() || (sort.mixed && (by_type || !sort.folders_lead())))
+    }
+
+    /// Whether folders sorted among the files would cut their one group into pieces: grouped by
+    /// the sort's own column, which has no groups for folders. By type they stand together anyway.
+    pub(super) fn cuts_folders_up(self, sort: &SortSpec) -> bool {
+        let column = self.by.unwrap_or(sort.column);
+        sort.mixed
+            && column == sort.column
+            && !column.groups_folders()
+            && column != SortColumn::Type
     }
 }
 
@@ -435,9 +448,10 @@ fn group_of(entry: &Entry, column: SortColumn, folders_apart: bool, today: Today
     match column {
         SortColumn::Name => name_group(entry),
         SortColumn::Modified => date_group(entry.modified, today),
-        // By Dimensions and Length too: those arrive in the background, so sections can't be made
-        // from them without regrouping as they come; the sections are the files' types instead.
-        SortColumn::Type | SortColumn::Dimensions | SortColumn::Length => {
+        // By Dimensions, Length and Bitrate too: those arrive in the background, so sections can't
+        // be made from them without regrouping as they come; the sections are the files' types
+        // instead.
+        SortColumn::Type | SortColumn::Dimensions | SortColumn::Length | SortColumn::Bitrate => {
             arke_core::format::type_label(entry)
         }
         SortColumn::Size => size_group(entry),
@@ -777,7 +791,7 @@ impl Explorer {
                     run = Some(match run {
                         Some(r) if r.end == *ix => r.start..ix + 1,
                         Some(r) => {
-                            out.extend(self.render_rows(r, focused, Vec::new(), cx));
+                            out.extend(self.render_rows(r, focused, cx));
                             *ix..ix + 1
                         }
                         None => *ix..ix + 1,
@@ -791,7 +805,7 @@ impl Explorer {
                     collapsed,
                 }) => {
                     if let Some(r) = run.take() {
-                        out.extend(self.render_rows(r, focused, Vec::new(), cx));
+                        out.extend(self.render_rows(r, focused, cx));
                     }
                     let (start, count, span) = (*start, *count, *span);
                     out.push(self.group_header(
@@ -807,7 +821,7 @@ impl Explorer {
             }
         }
         if let Some(r) = run {
-            out.extend(self.render_rows(r, focused, Vec::new(), cx));
+            out.extend(self.render_rows(r, focused, cx));
         }
         out
     }
@@ -1404,6 +1418,44 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Sorted and grouped by size with folders among the files, folders of any size (their
+    /// contents', when that is counted) have one heading, first in both directions.
+    #[test]
+    fn folders_among_the_files_have_one_heading() {
+        rust_i18n::set_locale("en");
+        let today = Today {
+            day: 20_000,
+            offset: 0,
+        };
+        let entries = vec![
+            Entry::new("small-dir", EntryKind::Dir, 10, None, 0),
+            Entry::new("small.txt", EntryKind::File, 100, None, 0),
+            Entry::new("big-dir", EntryKind::Dir, 5_000_000, None, 0),
+            Entry::new("big.txt", EntryKind::File, 500_000_000, None, 0),
+        ];
+        let folder = arke_core::format::type_label(&entries[0]);
+        let grouping = Grouping {
+            on: true,
+            ..Grouping::default()
+        };
+        for ascending in [true, false] {
+            let sort = SortSpec::by(SortColumn::Size, ascending, true);
+            let spec = crate::explorer::sort_filter::sectioned_sort(sort, grouping, today);
+            let mut list = entries.clone();
+            spec.sort(&mut list);
+            let apart = spec.folders_apart();
+            let rows = build(&list, |_| 0, spec.column, apart, today, &HashSet::new()).0;
+            let headers: Vec<(&str, usize)> = (rows.iter())
+                .filter_map(|row| match row {
+                    Row::Header { label, count, .. } => Some((label.as_ref(), *count)),
+                    Row::Item(_) => None,
+                })
+                .collect();
+            assert_eq!(headers.len(), 3, "{headers:?}");
+            assert_eq!(headers[0], (folder.as_str(), 2), "ascending {ascending}");
         }
     }
 

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! `arke --check-listing <folder> [--out <file>]`: lists every folder below `<folder>` the way
 //! Arke does and the way std does, and compares the two item by item
 //! ([`arke_core::listing_check`], which says what it leaves out). For checking a drive or a file

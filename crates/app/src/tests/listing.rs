@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests: listing a folder: loading, sorting, watching, selection and keyboard moves.
 
 use super::*;
@@ -163,18 +167,24 @@ fn a_space_typed_as_a_character_opens_quick_look(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, fs, Arc::default(), r"C:\remote");
     wait_until(cx, &view, "load", loaded(r"C:\remote"));
     cx.simulate_keystrokes("down");
-    let space = |cx: &mut VisualTestContext| {
+    let typed = |cx: &mut VisualTestContext, text: &str| {
         cx.update(|window, cx| {
-            view.update(cx, |v, cx| v.replace_text_in_range(None, " ", window, cx));
+            view.update(cx, |v, cx| v.replace_text_in_range(None, text, window, cx));
         });
         cx.run_until_parked();
     };
+    let space = |cx: &mut VisualTestContext| typed(cx, " ");
     // A remote desktop sends Space as the character: it is the Space key, Quick Look.
     space(cx);
     assert!(
         view.update(cx, |v, _| v.quick_look.open),
         "Quick Look opens"
     );
+    cx.simulate_keystrokes("escape");
+    assert!(!view.update(cx, |v, _| v.quick_look.open));
+    // So is the wide one that an input method makes in full-width typing (#2790).
+    typed(cx, "\u{3000}");
+    assert!(view.update(cx, |v, _| v.quick_look.open), "the wide space");
     cx.simulate_keystrokes("escape");
     assert!(!view.update(cx, |v, _| v.quick_look.open));
     // Inside a name being typed it is a letter of the name.
@@ -320,6 +330,11 @@ fn a_key_no_name_matches_beeps(cx: &mut TestAppContext) {
         prefer_character_input: false,
     });
     assert_eq!(beeps(), 2, "one press is one sound");
+    // Alt+Left sent as the number pad's 4: letting go of Alt makes a character (#2719).
+    cx.simulate_alt_code_text("\u{2666}");
+    assert_eq!(beeps(), 2, "nobody typed it");
+    cx.simulate_input_method_text("\u{2666}", false);
+    assert_eq!(beeps(), 3, "typed, it is a name nothing has");
 
     cx.dispatch_action(FocusFilter);
     cx.simulate_input("zz");
@@ -327,7 +342,7 @@ fn a_key_no_name_matches_beeps(cx: &mut TestAppContext) {
     cx.dispatch_action(FocusSearch);
     cx.simulate_input("zz");
     cx.run_until_parked();
-    assert_eq!(beeps(), 2, "the boxes take any text");
+    assert_eq!(beeps(), 3, "the boxes take any text");
 }
 
 #[gpui::test]

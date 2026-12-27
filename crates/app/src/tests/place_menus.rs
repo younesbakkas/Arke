@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! One table over every place that opens the menu of a folder, a drive or a file: the file list
 //! and its empty space, the sidebar's rows and tiles, and Home's cards and recent files. What
 //! Settings › Context menu, Shift and the pins do is the same in all of them.
@@ -220,14 +224,14 @@ const OFF: [&str; 6] = [
     "properties",
 ];
 
-/// Their rows, as one menu or another words them.
-fn turned_off() -> [String; 8] {
+/// Their rows, as one menu or another words them. Not "Remove from favorites", which a favorite
+/// keeps (#2785).
+fn turned_off() -> [String; 7] {
     [
         "sidebar.open_in_new_tab",
         "menu.open_in_new_tab",
         "menu.open_new_window",
         "sidebar.add_favorite",
-        "sidebar.remove_favorite",
         "menu.open_terminal",
         "menu.copy_path",
         "menu.properties",
@@ -276,7 +280,7 @@ fn the_layout_of_a_menu_as_built_changes_nothing(cx: &mut TestAppContext) {
     let (view, cx) = window(cx, Arc::new(FakeShell::default()));
     let same = |cx: &mut VisualTestContext, kind: MenuKind, place: (&str, Spot)| {
         let built = drawn_with(&view, cx, place, Vec::new());
-        let layout = menu_built_layout(kind, &[]);
+        let layout = menu_built_layout(kind, &[], &[]);
         let layout = layout.iter().map(crate::menu_layout::Token::text).collect();
         assert_eq!(drawn_with(&view, cx, place, layout), built, "{}", place.0);
     };

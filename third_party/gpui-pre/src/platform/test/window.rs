@@ -68,6 +68,7 @@ pub(crate) struct TestWindowState {
     start_external_drag_result: bool,
     window_moves: usize,
     key_down_repeated: bool,
+    text_is_alt_code: bool,
     a11y: Option<A11yCallbacks>,
 }
 
@@ -153,6 +154,7 @@ impl TestWindow {
             start_external_drag_result: false,
             window_moves: 0,
             key_down_repeated: false,
+            text_is_alt_code: false,
             a11y: None,
         })))
     }
@@ -408,6 +410,11 @@ impl TestWindow {
     /// Arke: what [`Window::last_key_down_repeated`] answers from now on.
     pub fn set_key_down_repeated(&self, repeated: bool) {
         self.0.lock().key_down_repeated = repeated;
+    }
+
+    /// Arke: what [`Window::text_is_alt_code`] answers from now on.
+    pub fn set_text_is_alt_code(&self, alt_code: bool) {
+        self.0.lock().text_is_alt_code = alt_code;
     }
 
     /// How many times the window asked the platform to start moving it ([`Window::start_window_move`]).
@@ -774,6 +781,10 @@ impl PlatformWindow for TestWindow {
 
     fn last_key_down_repeated(&self) -> bool {
         self.0.lock().key_down_repeated
+    }
+
+    fn text_is_alt_code(&self) -> bool {
+        self.0.lock().text_is_alt_code
     }
 
     fn can_start_external_drag(&self) -> bool {

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The collapsed sidebar (#91, #122): a narrow column of icons, toggled with Ctrl+B or the button at
 //! its top. Home, the quick access folders, the pinned folders, the Recycle Bin and the Shelf, the
 //! drives (as their letters), the vertical tabs and Settings stay one click away, with their names
@@ -8,8 +12,12 @@
 //! (right click the column to turn that off). Only the edge: resting on the buttons, on the way
 //! to one of them, opened it by accident (#1154). Clicking the Shelf opens it the same way, since
 //! its items need the full width.
+//!
+//! A window too narrow for the full sidebar shows the column whatever the setting says (#480), and
+//! Ctrl+B and the button open the sidebar over the content there, with the keyboard in it.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
@@ -18,7 +26,7 @@ use gpui::{
 };
 use rust_i18n::t;
 
-use super::sidebar::{Sidebar, SidebarAction, display_name, place_icon};
+use super::sidebar::{Shape, Sidebar, SidebarAction, TABS_GIVE_WAY, favorite_label, place_icon};
 use super::{OpenPalette, ToggleSidebar, TooltipBelowExt as _, Workspace};
 use crate::layout::marks::{self, Mark};
 
@@ -36,16 +44,39 @@ pub(super) struct Peek {
     closing: bool,
     /// Opened for a favorite's rename box from the keyboard (Home's menu): the pointer doesn't
     /// close it, the rename's end does (#795).
-    held: bool,
+    held: Held,
     /// The open-over-the-content sidebar just closed and fades out (serial, for the animation id).
     ghost: Option<u64>,
     ghost_task: Option<gpui::Task<()>>,
+    /// The column was there for want of room at the last render, not by the setting (#480).
+    squeezed: bool,
+}
+
+/// What holds the full sidebar open over the collapsed one, whatever the pointer does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Held {
+    #[default]
+    No,
+    /// A favorite's rename box, until the rename ends (#795).
+    ForRename,
+    /// The keyboard, until it leaves the sidebar ("Show shelf", #2203).
+    ForKeys,
 }
 
 impl Peek {
     /// The full sidebar is open over the collapsed one.
     pub(super) const fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// Open for the keyboard, until it leaves the sidebar.
+    pub(super) const fn held_for_keys(&self) -> bool {
+        matches!(self.held, Held::ForKeys)
+    }
+
+    /// Something holds it open whatever the pointer does.
+    const fn is_held(&self) -> bool {
+        !matches!(self.held, Held::No)
     }
 
     /// The full sidebar is over the column, open or fading out.
@@ -60,6 +91,12 @@ impl Peek {
         self.hover
     }
 
+    /// Opens at once, whatever the pointer was about to do.
+    pub(super) const fn open_now(&mut self) {
+        self.bump();
+        self.open = true;
+    }
+
     /// No hover change came after the one that gave `ticket`.
     const fn is_current(&self, ticket: u64) -> bool {
         self.hover == ticket
@@ -68,19 +105,69 @@ impl Peek {
 
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
-use crate::explorer::drop_policy::{Role, Target as DropTarget};
+use crate::explorer::drop_policy::Role;
 use crate::explorer::enter::into_zip;
-use crate::explorer::{DropPlace, Explorer, TakesDrops, path_icon};
+use crate::explorer::{DropPlace, Explorer, TakesDrops, file_icon, path_icon};
 use crate::settings::{SettingsStore, SidebarSection};
 use crate::shell::PlaceKind;
 use crate::theme;
 
 /// Side of a rail button.
-const BUTTON: f32 = 36.;
+pub(super) const BUTTON: f32 = 36.;
 
 /// Height of `n` buttons stacked with their gaps.
 fn buttons_h(n: f32) -> gpui::Pixels {
     px(BUTTON) * n + theme::s_2() * (n - 1.).max(0.)
+}
+
+/// A list of buttons in the column, one above the other.
+fn stacked(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(theme::s_2())
+}
+
+/// What such a list scrolls in, `keep` buttons high at least. The list that gives way last has a
+/// shrink factor of 1 and the others more: once only factors below 1 are left, a column takes up
+/// no more than that share of what it lacks.
+fn list_frame(keep: f32) -> gpui::Div {
+    div().w_full().flex_initial().min_h(buttons_h(keep))
+}
+
+/// How high what doesn't scroll in the column is: the `toggle`'s row, `buttons` and `rules`, the
+/// gaps between it all and the lists, and the space above the bottom.
+fn fixed_h(toggle: bool, buttons: usize, rules: usize) -> gpui::Pixels {
+    let gap = theme::s_2();
+    let rule = px(1.) + theme::s_4() * 2.;
+    let toggle = if toggle { theme::h_bar() } else { px(0.) };
+    toggle
+        + (px(BUTTON) + gap) * buttons as f32
+        + (rule + gap) * rules as f32
+        + gap * 5.
+        + theme::s_8()
+        + theme::paper_gap()
+}
+
+/// How many buttons each list that scrolls keeps in view however short the window gets: the
+/// places above the tabs, those below, the workspaces and the tabs, `lens` long. Two, while the
+/// column has `room` for them; in the smallest window that would push the buttons at the bottom
+/// out of it, so they go down to one, and the places, which Ctrl+B also shows, to none (#480).
+fn kept_in_view(room: gpui::Pixels, lens: [usize; 4]) -> [f32; 4] {
+    let mut kept = lens.map(|len| len.min(2));
+    let steps = [(0, 1), (1, 1), (2, 1), (3, 1), (0, 0), (1, 0)];
+    for (list, least) in steps {
+        let taken = kept
+            .iter()
+            .fold(px(0.), |sum, n| sum + buttons_h(*n as f32));
+        if taken <= room {
+            break;
+        }
+        kept[list] = kept[list].min(least);
+    }
+    kept.map(|n| n as f32)
 }
 /// How long the pointer must rest, still, on the column before the full sidebar opens over the
 /// content. Moving restarts it and a click cancels it: someone heading for a drive or a tab gets
@@ -148,12 +235,6 @@ fn divider() -> AnyElement {
         .into_any_element()
 }
 
-/// "C:" for `C:\`; the root's own text otherwise.
-fn drive_letter(root: &Path) -> String {
-    let text = root.to_string_lossy();
-    text.trim_end_matches('\\').to_owned()
-}
-
 impl Workspace {
     /// Ctrl+B or the sidebar button: the setting is kept, so the next window starts the same way.
     pub(super) fn toggle_sidebar(
@@ -162,8 +243,64 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.sidebar_is_rail() && theme::sidebar_squeezed() {
+            self.toggle_squeezed(window, cx);
+            return;
+        }
         let collapsing = !theme::sidebar_collapsed();
         self.collapse_sidebar(collapsing, true, window, cx);
+    }
+
+    /// Whether this window's sidebar is its column of icons: the setting, or no room for all of
+    /// it. The theme's answer is that of the window drawn last, so an event asks here first.
+    pub(crate) fn sidebar_is_rail(&self) -> bool {
+        theme::set_sidebar_squeezed(theme::squeezes_sidebar(self.last_viewport_width));
+        theme::sidebar_collapsed()
+    }
+
+    /// The sidebar turns to its column of icons in a window too narrow for it, and back once
+    /// there is room. Whether the keyboard was in it, and has to go to the folder.
+    pub(super) fn squeeze_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        self.last_viewport_width = window.viewport_size().width;
+        self.sidebar_is_rail();
+        let squeezed = theme::sidebar_squeezed();
+        if self.sidebar.read(cx).peek.squeezed == squeezed {
+            return false;
+        }
+        // The keyboard in the sidebar would go with it, as when it collapses.
+        let had_keys = squeezed && self.sidebar.read(cx).focus.contains_focused(window, cx);
+        self.sidebar.update(cx, |s, cx| {
+            s.peek.bump();
+            s.peek.squeezed = squeezed;
+            s.peek.open = false;
+            s.peek.held = Held::No;
+            cx.notify();
+        });
+        for spot in self.drawn().spots() {
+            self.view_at(spot).update(cx, |_, cx| cx.notify());
+        }
+        had_keys
+    }
+
+    /// Ctrl+B or the sidebar button where the window has no room for the full sidebar: it opens
+    /// over the content, with the keyboard in it until that leaves, or closes again.
+    fn toggle_squeezed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.sidebar.read(cx).peek.open {
+            self.hold_peek(Held::ForKeys, cx);
+            self.focus_region(super::sidebar_keys::Region::Sidebar, window, cx);
+            return;
+        }
+        let had_keys = self.sidebar.read(cx).focus.contains_focused(window, cx);
+        self.sidebar.update(cx, |s, _| {
+            s.peek.bump();
+            s.peek.open = false;
+            s.peek.held = Held::No;
+        });
+        self.fade_out_peek(cx);
+        cx.notify();
+        if had_keys {
+            self.focus_active(window, cx);
+        }
     }
 
     /// Collapses the sidebar to its column of icons or expands it (`collapse`), keeping the
@@ -177,7 +314,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let peeking = self.sidebar.update(cx, |s, _| {
-            s.peek.held = false;
+            s.peek.held = Held::No;
             std::mem::take(&mut s.peek.open)
         });
         // The keyboard in the sidebar would go with it: it moves to the folder (#795).
@@ -201,10 +338,16 @@ impl Workspace {
     /// there: Rename in Home's menu works with the sidebar collapsed too (#795). It stays open
     /// until [`Self::end_rename_peek`].
     pub(super) fn rename_peek(&mut self, cx: &mut Context<Self>) {
+        self.hold_peek(Held::ForRename, cx);
+    }
+
+    /// Opens the full sidebar over the collapsed one, held open (`held`) until
+    /// [`Self::end_rename_peek`].
+    pub(super) fn hold_peek(&self, held: Held, cx: &mut Context<Self>) {
         self.sidebar.update(cx, |s, _| {
             s.peek.bump();
             s.peek.open = true;
-            s.peek.held = true;
+            s.peek.held = held;
         });
         cx.notify();
     }
@@ -214,7 +357,7 @@ impl Workspace {
         let held = self
             .sidebar
             .update(cx, |s, _| std::mem::take(&mut s.peek.held));
-        if held && self.sidebar.read(cx).peek.open {
+        if held != Held::No && self.sidebar.read(cx).peek.open {
             self.sidebar.update(cx, |s, _| {
                 s.peek.bump();
                 s.peek.open = false;
@@ -325,7 +468,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PEEK_OPEN).await;
             let _ = this.update(cx, |this, cx| {
-                if this.sidebar.read(cx).peek.is_current(ticket) && theme::sidebar_collapsed() {
+                if this.sidebar.read(cx).peek.is_current(ticket) && this.sidebar_is_rail() {
                     this.sidebar.update(cx, |s, _| s.peek.open = true);
                     cx.notify();
                 }
@@ -338,7 +481,7 @@ impl Workspace {
     /// moment; back over it, it stays.
     pub(super) fn peek_pointer_moved(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         let peek = &self.sidebar.read(cx).peek;
-        if !peek.open || peek.held {
+        if !peek.open || peek.is_held() {
             return;
         }
         // A favorite being dragged out of it to be removed: it stays until the drag ends.
@@ -357,7 +500,7 @@ impl Workspace {
     /// (#841). The one held open for a rename stays until the rename ends.
     pub(super) fn peek_pointer_left(&mut self, cx: &mut Context<Self>) {
         let sidebar = self.sidebar.read(cx);
-        if !sidebar.peek.open || sidebar.peek.held || sidebar.favorite_drag.pin_dragging {
+        if !sidebar.peek.open || sidebar.peek.is_held() || sidebar.favorite_drag.pin_dragging {
             return;
         }
         self.close_peek_soon(cx);
@@ -687,11 +830,13 @@ impl Sidebar {
     }
 
     /// The collapsed sidebar.
-    pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    pub(super) fn render_rail(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let horizontal = Workspace::horizontal_tabs(cx);
         let home_open = self.props.home_open;
-        let settings_open = self.props.settings_open;
-        let peek = SettingsStore::global(cx).read(cx).settings.sidebar_peek;
         let toggle_hidden = Workspace::sidebar_toggle_hidden(cx);
         // The sections in the order arranged, as in the full sidebar (R-10): the tabs part them
         // into the buttons above the tabs and the ones below. Hidden sections (#323) leave the
@@ -711,7 +856,86 @@ impl Sidebar {
                 .map(|ix| self.rail_tab(ix, cx))
                 .collect()
         };
-        let menu = Self::peek_menu(peek);
+        let workspaces = self.foot_workspaces(Shape::Rail, cx);
+        let foot = self.rail_foot(cx);
+        // What doesn't scroll, and the gaps between it all.
+        let toggle = marks::on() || !toggle_hidden;
+        let buttons = nav.as_ref().map_or(0, |_| 2)
+            + usize::from(sticky_home)
+            + usize::from(!horizontal)
+            + foot.len();
+        let rules = usize::from(!horizontal && above_tabs) + usize::from(!below.is_empty());
+        let fixed = fixed_h(toggle, buttons, rules);
+        let [places_kept, below_kept, workspaces_kept, tabs_kept] = kept_in_view(
+            window.viewport_size().height - fixed,
+            [places.len(), below.len(), workspaces.len(), tabs.len()],
+        );
+        self.rail_column(cx)
+            // The toggle sits where the title row is; hidden (#948), the row goes with it, and
+            // Ctrl+B or resting the pointer at the window's edge expands the sidebar.
+            .when(toggle, |d| {
+                d.child(
+                    div()
+                        .h(theme::h_bar())
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .when(toggle_hidden, |d| d.opacity(0.35))
+                        .child(Workspace::sidebar_toggle(self.workspace.clone(), cx)),
+                )
+            })
+            // Back and forward, which the full sidebar has in its title row.
+            .children(nav)
+            .when(sticky_home, |d| d.child(self.rail_home(home_open)))
+            // Places and tabs each scroll on their own when the window is short, like the full
+            // sidebar. With the tabs first there are no places above them: no empty block, so the
+            // tabs follow the buttons at the top as they do in the full sidebar (#2275).
+            .when(!places.is_empty(), |d| {
+                d.child(super::sidebar::scrolling(
+                    stacked("rail-places"),
+                    places,
+                    &self.rail_places_scroll,
+                    list_frame(places_kept).flex_shrink(TABS_GIVE_WAY),
+                ))
+            })
+            .when(!horizontal, |d| {
+                d.children(self.rail_tab_list(
+                    tabs,
+                    tabs_kept,
+                    above_tabs,
+                    &self.rail_tabs_scroll,
+                    cx,
+                ))
+            })
+            // The sections arranged below the tabs.
+            .when(!below.is_empty(), |d| {
+                d.child(divider()).child(super::sidebar::scrolling(
+                    stacked("rail-places-below"),
+                    below,
+                    &self.rail_below_scroll,
+                    list_frame(below_kept).flex_shrink(TABS_GIVE_WAY),
+                ))
+            })
+            .child(div().flex_1().min_h(theme::s_8()))
+            // What the full sidebar has in its bottom row, one above the other: the workspaces,
+            // which scroll on their own when the window is short, then the buttons.
+            .when(!workspaces.is_empty(), |d| {
+                d.child(super::sidebar::scrolling(
+                    stacked("rail-workspaces")
+                        .a11y(gpui::Role::Group, t!("workspaces.title")),
+                    workspaces,
+                    &self.rail_foot_scroll,
+                    // The tabs and then the places give way first: they are many more, and the
+                    // workspaces are switched between here.
+                    list_frame(workspaces_kept),
+                ))
+            })
+            .children(foot)
+    }
+
+    /// The column itself: its size, and what the pointer does anywhere on it.
+    fn rail_column(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let menu = Self::peek_menu(SettingsStore::global(cx).read(cx).settings.sidebar_peek);
         div()
             .id("sidebar-rail")
             .debug_selector(|| "sidebar-rail".to_owned())
@@ -745,57 +969,25 @@ impl Sidebar {
                     this.open_sidebar_menu(e.position, menu.clone(), cx);
                 }),
             )
-            // The toggle sits where the title row is; hidden (#948), the row goes with it, and
-            // Ctrl+B or resting the pointer at the window's edge expands the sidebar.
-            .when(marks::on() || !toggle_hidden, |d| {
-                d.child(
-                    div()
-                        .h(theme::h_bar())
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .when(toggle_hidden, |d| d.opacity(0.35))
-                        .child(Workspace::sidebar_toggle(self.workspace.clone(), cx)),
-                )
-            })
-            // Back and forward, which the full sidebar has in its title row.
-            .children(nav)
-            .when(sticky_home, |d| d.child(self.rail_home(home_open)))
-            // Places and tabs each scroll on their own when the window is short, like the full
-            // sidebar. With the tabs first there are no places above them: no empty block, so the
-            // tabs follow the buttons at the top as they do in the full sidebar (#2275).
-            .when(!places.is_empty(), |d| {
-                d.child(super::sidebar::scrolling(
-                    div()
-                        .id("rail-places")
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(theme::s_2()),
-                    places,
-                    &self.rail_places_scroll,
-                    div().w_full().flex_initial().min_h(buttons_h(2.)),
-                ))
-            })
-            .when(!horizontal, |d| {
-                d.children(self.rail_tab_list(tabs, above_tabs, &self.rail_tabs_scroll))
-            })
-            // The sections arranged below the tabs.
-            .when(!below.is_empty(), |d| {
-                d.child(divider()).child(super::sidebar::scrolling(
-                    div()
-                        .id("rail-places-below")
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(theme::s_2()),
-                    below,
-                    &self.rail_below_scroll,
-                    div().w_full().flex_initial().min_h(buttons_h(2.)),
-                ))
-            })
-            .child(div().flex_1().min_h(theme::s_8()))
-            .child(self.rail_settings(settings_open, cx))
+    }
+
+    /// The buttons at the bottom: the workspaces' "+", the Shelf and the Recycle Bin, and
+    /// Settings last.
+    fn rail_foot(&self, cx: &App) -> Vec<AnyElement> {
+        let mut foot = Vec::new();
+        foot.extend(self.foot_save(Shape::Rail, cx));
+        foot.extend(Self::foot_items(cx).into_iter().map(|(item, hidden)| {
+            let button = match item {
+                crate::layout::Item::Shelf => self.foot_shelf(Shape::Rail, cx),
+                _ => self.foot_recycle(Shape::Rail, cx),
+            };
+            div()
+                .when(hidden, |d| d.opacity(0.4))
+                .child(button)
+                .into_any_element()
+        }));
+        foot.push(self.foot_settings(Shape::Rail, cx));
+        foot
     }
 
     /// The buttons of `sections`, in their order: Home where it was moved among them, the
@@ -820,9 +1012,10 @@ impl Sidebar {
                     if !places.is_empty() && (!tiles.is_empty() || !pins.is_empty()) {
                         places.push(divider());
                     }
-                    let had_tiles = !tiles.is_empty();
+                    // Only between the two: what comes after them brings its own rule.
+                    let parted = !tiles.is_empty() && !pins.is_empty();
                     places.extend(tiles);
-                    if had_tiles {
+                    if parted {
                         places.push(divider());
                     }
                     places.extend(pins);
@@ -831,10 +1024,10 @@ impl Sidebar {
                 Item::RecycleBin
                     if !super::sidebar::section_hidden(SidebarSection::RecycleBin, cx) =>
                 {
-                    places.push(self.rail_recycle());
+                    places.push(self.foot_recycle(Shape::Rail, cx));
                 }
                 Item::Shelf if !super::sidebar::section_hidden(SidebarSection::Shelf, cx) => {
-                    places.push(self.rail_shelf(cx));
+                    places.push(self.foot_shelf(Shape::Rail, cx));
                 }
                 Item::ThisPc if !super::sidebar::section_hidden(SidebarSection::ThisPc, cx) => {
                     let drives = self.rail_drives(cx);
@@ -876,74 +1069,31 @@ impl Sidebar {
         .into_any_element()
     }
 
-    /// Settings, with a dot for a new version where the full sidebar shows "Update available".
-    fn rail_settings(&self, settings_open: bool, cx: &App) -> AnyElement {
-        rail_button(
-            "rail-settings",
-            icon(Icon::Settings, settings_open),
-            &t!("settings.title"),
-            settings_open,
-        )
-        .children(update_dot(cx))
-        .on_click(self.on_window(move |this, e: &ClickEvent, window, cx| {
-            if this.ctrl_clicked_page(super::pages::PageKind::Settings, e.modifiers(), window, cx) {
-                return;
-            }
-            if settings_open {
-                this.close_settings(&super::settings_panel::CloseSettings, window, cx);
-            } else {
-                this.open_settings(&super::settings_panel::OpenSettings, window, cx);
-            }
-        }))
-        .on_mouse_down(
-            MouseButton::Middle,
-            self.on_window(|this, e: &MouseDownEvent, window, cx| {
-                this.open_page_in_background(
-                    super::pages::PageKind::Settings,
-                    e.modifiers.control,
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .into_any_element()
-    }
-
     /// The vertical tabs (scrolling on their own) and the New tab button.
-    /// `rule`: something is drawn above the tabs, so a line parts them from it.
+    /// `keep`: how many stay in view ([`kept_in_view`]). `rule`: something is drawn above the
+    /// tabs, so a line parts them from it.
     fn rail_tab_list(
         &self,
         tabs: Vec<AnyElement>,
+        keep: f32,
         rule: bool,
         scroll: &gpui::ScrollHandle,
+        cx: &App,
     ) -> Vec<AnyElement> {
-        // Up to two tabs stay in view however short the window gets; one tab keeps only its own
-        // height, leaving the rest to the places above.
-        let keep = tabs.len().clamp(1, 2) as f32;
         let rule = rule.then(divider);
         rule.into_iter()
             .chain([
                 super::sidebar::scrolling(
-                    div()
-                        .id("rail-tabs")
-                        .a11y(gpui::Role::TabList, t!("sidebar.tabs"))
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(theme::s_2()),
+                    stacked("rail-tabs").a11y(gpui::Role::TabList, t!("sidebar.tabs")),
                     tabs,
                     scroll,
-                    div()
-                        .w_full()
-                        .flex_initial()
-                        .flex_shrink(super::sidebar::TABS_GIVE_WAY)
-                        .min_h(buttons_h(keep)),
+                    list_frame(keep).flex_shrink(TABS_GIVE_WAY * TABS_GIVE_WAY),
                 )
                 .into_any_element(),
                 rail_button(
                     "rail-new-tab",
                     icon(Icon::Plus, false),
-                    &t!("sidebar.new_tab"),
+                    &super::palette_overlay::new_tab_button_hint(cx).0,
                     false,
                 )
                 .on_click(self.on_window(|this, _: &ClickEvent, window, cx| {
@@ -977,11 +1127,7 @@ impl Sidebar {
             .map(|(ix, ((path, label, kf_icon), custom))| {
                 let here = current.as_deref() == Some(path.as_path());
                 let glyph = match custom {
-                    Some(image) => gpui::img(image)
-                        .size(theme::icon())
-                        .flex_none()
-                        .object_fit(gpui::ObjectFit::Contain)
-                        .into_any_element(),
+                    Some(image) => file_icon(image, theme::icon()),
                     None => crate::assets::tinted(
                         kf_icon,
                         theme::icon(),
@@ -1049,9 +1195,15 @@ impl Sidebar {
         })
     }
 
-    /// A favorite that is a file (#348): its type's icon; a click opens it (`open_clicked`), and
-    /// nothing is dropped into it, but into a zip (#1490).
-    fn rail_pin_file(&self, ix: usize, path: PathBuf, label: &str) -> AnyElement {
+    /// A favorite that is a file (#348): its `own` icon or its type's; a click opens it
+    /// (`open_clicked`), and nothing is dropped into it, but into a zip (#1490).
+    fn rail_pin_file(
+        &self,
+        ix: usize,
+        path: PathBuf,
+        label: &str,
+        own: Option<Arc<gpui::RenderImage>>,
+    ) -> AnyElement {
         let zip = into_zip(&path).map(|zip| {
             let tab = Workspace::tab_target(&self.workspace);
             DropPlace::folder(zip, Role::FavoriteZip, tab)
@@ -1059,7 +1211,10 @@ impl Sidebar {
         });
         rail_button(
             ("rail-pin", ix),
-            path_icon(&path, theme::icon()),
+            own.map_or_else(
+                || path_icon(&path, theme::icon()),
+                |icon| file_icon(icon, theme::icon()),
+            ),
             label,
             false,
         )
@@ -1075,8 +1230,16 @@ impl Sidebar {
     }
 
     /// The pinned list: pinned folders and files. None with Favorites hidden (#323), as in the
-    /// full sidebar. The Recycle Bin and the Shelf are sections of their own (#1026).
+    /// full sidebar. The Recycle Bin and the Shelf are sections of their own (#1026). A line parts
+    /// the groups (#1272); one folded in the full sidebar has its favorites here all the same, as
+    /// there is no title here to open it by.
     fn rail_pins(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let groups: Vec<usize> = {
+            let settings = &SettingsStore::global(cx).read(cx).settings;
+            (0..settings.favorite_groups.len())
+                .map(|group| settings.group_start(group))
+                .collect()
+        };
         // Named first, with the settings borrowed rather than the names copied on every frame:
         // drawing the buttons needs `cx` to itself.
         let pinned: Vec<(PathBuf, String, bool, Option<PlaceKind>)> = {
@@ -1091,35 +1254,29 @@ impl Sidebar {
                     .pinned
                     .iter()
                     .map(|path| {
-                        let label = settings
-                            .favorite_names
-                            .get(&crate::place_names::key(path))
-                            .cloned()
-                            .unwrap_or_else(|| display_name(path));
+                        let label = favorite_label(settings, places, path);
                         let kind = places.iter().find(|p| p.path == *path).map(|p| p.kind);
                         (path.clone(), label, settings.is_favorite_file(path), kind)
                     })
                     .collect()
             }
         };
-        // A folder's own icon (#274) here too, as in the list (#1162). Files have none.
-        let mut custom = self
-            .favorite_icons(
-                pinned
-                    .iter()
-                    .filter(|(_, _, file, _)| !file)
-                    .map(|(path, ..)| path.as_path()),
-                theme::icon(),
-                cx,
-            )
-            .into_iter();
+        // A folder's own icon (#274) here too, as in the list (#1162), and a program's.
+        let own = self.favorite_icons(
+            pinned.iter().map(|(path, ..)| path.as_path()),
+            theme::icon(),
+            cx,
+        );
         let current = self.here(cx);
         let mut out = Vec::new();
-        for (ix, (path, label, file, kind)) in pinned.into_iter().enumerate() {
+        for (ix, ((path, label, file, kind), own)) in pinned.into_iter().zip(own).enumerate() {
+            if ix > 0 && groups.contains(&ix) {
+                out.push(divider());
+            }
             if file {
-                // A file (#348): its type's icon; a click opens it (`open_clicked`), and nothing
-                // is dropped into it, but into a zip (#1490).
-                out.push(self.rail_pin_file(ix, path, &label));
+                // A file (#348): a click opens it (`open_clicked`), and nothing is dropped into
+                // it, but into a zip (#1490).
+                out.push(self.rail_pin_file(ix, path, &label, own));
                 continue;
             }
             let here = current.as_deref() == Some(path.as_path());
@@ -1128,28 +1285,10 @@ impl Sidebar {
             } else {
                 theme::text_muted()
             };
-            let (glyph, tag) = match (custom.next().flatten(), kind) {
-                (Some(image), _) => (
-                    gpui::img(image)
-                        .size(theme::icon())
-                        .flex_none()
-                        .object_fit(gpui::ObjectFit::Contain)
-                        .into_any_element(),
-                    None,
-                ),
-                (None, Some(PlaceKind::Drive { .. })) => (
-                    crate::assets::drive_icon(Icon::Drive, theme::icon(), color, &path),
-                    Some(Icon::Drive),
-                ),
-                (None, Some(kind)) => {
-                    let icon = place_icon(kind);
-                    (
-                        crate::assets::tinted(icon, theme::icon(), color),
-                        Some(icon),
-                    )
-                }
-                (None, None) => {
-                    let icon = crate::assets::folder_glyph(&path);
+            let (glyph, tag) = match (own, kind) {
+                (Some(image), _) => (file_icon(image, theme::icon()), None),
+                (None, kind) => {
+                    let icon = kind.map_or_else(|| crate::assets::folder_glyph(&path), place_icon);
                     (
                         crate::assets::place_visual(&path, icon, theme::icon(), color),
                         Some(icon),
@@ -1170,84 +1309,6 @@ impl Sidebar {
         out
     }
 
-    /// The Recycle Bin: opens it (Ctrl or middle click: a new tab); files dropped on it are
-    /// recycled (Shift: deleted permanently).
-    fn rail_recycle(&self) -> AnyElement {
-        let open = self.props.recycle_open;
-        rail_button(
-            "rail-recycle",
-            icon(Icon::Trash, open),
-            &t!("recycle.title"),
-            open,
-        )
-        .drop_target(DropPlace::new(
-            DropTarget::RecycleBin,
-            Workspace::tab_target(&self.workspace),
-        ))
-        .on_click(self.on_window(|this, e: &ClickEvent, window, cx| {
-            if !this.ctrl_clicked_page(super::pages::PageKind::Recycle, e.modifiers(), window, cx) {
-                this.open_recycle(false, window, cx);
-            }
-        }))
-        .on_mouse_down(
-            MouseButton::Middle,
-            self.on_window(|this, e: &MouseDownEvent, window, cx| {
-                this.open_page_in_background(
-                    super::pages::PageKind::Recycle,
-                    e.modifiers.control,
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .into_any_element()
-    }
-
-    /// The Shelf: files dropped on it join the shelf; a click opens the full sidebar with the
-    /// shelf's items, which need its width.
-    fn rail_shelf(&self, cx: &mut App) -> AnyElement {
-        let held = crate::shelf::ShelfStore::global(cx).read(cx).shelf().len();
-        rail_button(
-            "rail-shelf",
-            icon(Icon::Shelf, false),
-            &t!("shelf.title"),
-            false,
-        )
-        .when(held > 0, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .top(px(2.))
-                    .right(px(1.))
-                    .min_w(crate::theme::scaled_px(14.))
-                    .h(crate::theme::scaled_px(14.))
-                    .px(crate::theme::scaled_px(3.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(theme::R_FULL)
-                    .bg(theme::wash_strong())
-                    .text_size(theme::fs_11())
-                    .text_color(theme::text_muted())
-                    .child(arke_core::format::format_count(held)),
-            )
-        })
-        // Files dropped on it join the shelf.
-        .drop_target(Workspace::shelf_drop_place(
-            "rail-shelf",
-            self.workspace.clone(),
-        ))
-        .on_click(self.on_window(|this, _: &ClickEvent, _, cx| {
-            if !this.sidebar.read(cx).shelf_open {
-                this.toggle_shelf(cx);
-            }
-            this.sidebar.update(cx, |s, _| s.peek.bump());
-            this.sidebar.update(cx, |s, _| s.peek.open = true);
-            cx.notify();
-        }))
-        .into_any_element()
-    }
-
     /// The places under This PC: the drives, local and network, as their letters, and the Linux
     /// distributions, phones and cloud folders as their icons.
     fn rail_drives(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1260,9 +1321,8 @@ impl Sidebar {
         let drives: Vec<(PathBuf, String, PlaceKind)> = {
             let settings = &SettingsStore::global(cx).read(cx).settings;
             let names = &settings.place_names;
-            view.read(cx)
-                .places
-                .iter()
+            crate::layout::places::arranged(&view.read(cx).places, settings)
+                .into_iter()
                 // The places the full sidebar lists under This PC (a Linux distribution, a phone,
                 // a cloud folder as well as the drives, #2270), except the user folder, which
                 // the folders above have; not one taken off the sidebar on its own (#670).
@@ -1282,22 +1342,36 @@ impl Sidebar {
             .enumerate()
             .map(|(ix, (path, label, kind))| {
                 let here = current.as_deref() == Some(path.as_path());
+                // A mapped drive that isn't connected is dimmed, and its name says so (#1972).
+                let state = crate::drive_looks::state_text(&path);
                 let color = if here {
                     theme::text()
+                } else if state.is_some() {
+                    theme::text_disabled()
                 } else {
                     theme::text_muted()
                 };
-                // A drive is its letter; the others have no letter, so their icon.
-                let glyph = if matches!(kind, PlaceKind::Drive { .. }) {
-                    div()
+                let label = crate::a11y::item_label(&label, state.as_slice());
+                // A drive is its letter; what has none (a network place, #2548) is its icon.
+                let letter = crate::place_names::drive_letter(&path);
+                let glyph = match letter {
+                    Some(letter) => div()
                         .text_size(theme::fs_12())
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(color)
-                        .child(drive_letter(&path))
-                        .into_any_element()
-                } else {
-                    crate::assets::tinted(place_icon(kind), theme::icon(), color).into_any_element()
+                        .child(format!("{letter}:"))
+                        .into_any_element(),
+                    None => crate::assets::tinted(place_icon(kind), theme::icon(), color),
                 };
+                // Named by what it shows, for the tests.
+                let glyph = div()
+                    .flex_none()
+                    .debug_selector({
+                        let label = label.clone();
+                        move || format!("rail-drive-icon {label} {letter:?}")
+                    })
+                    .child(glyph)
+                    .into_any_element();
                 self.rail_folder(("rail-drive", ix), glyph, &label, path, (here, false), cx)
             })
             .collect()
@@ -1504,12 +1578,11 @@ impl Sidebar {
                     .flatten(),
             )
             .child(self.render_places_and_tabs(cx))
-            .child(self.render_sidebar_footer(cx))
     }
 }
 
 /// The new-version dot on the Settings button.
-fn update_dot(cx: &App) -> Option<AnyElement> {
+pub(super) fn update_dot(cx: &App) -> Option<AnyElement> {
     crate::update::UpdateState::has_news(cx).then(|| {
         div()
             .absolute()
@@ -1520,4 +1593,20 @@ fn update_dot(cx: &App) -> Option<AnyElement> {
             .bg(theme::signal())
             .into_any_element()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_columns_keep_fewer_buttons() {
+        let room = |n: f32| (px(BUTTON) + theme::s_2()) * n;
+        assert_eq!(kept_in_view(room(8.), [9, 0, 5, 3]), [2., 0., 2., 2.]);
+        assert_eq!(kept_in_view(room(8.), [1, 0, 1, 1]), [1., 0., 1., 1.]);
+        assert_eq!(kept_in_view(room(5.), [9, 0, 5, 3]), [1., 0., 2., 2.]);
+        assert_eq!(kept_in_view(room(3.), [9, 0, 5, 3]), [1., 0., 1., 1.]);
+        assert_eq!(kept_in_view(room(2.), [9, 0, 5, 3]), [0., 0., 1., 1.]);
+        assert_eq!(kept_in_view(px(0.), [9, 9, 5, 3]), [0., 0., 1., 1.]);
+    }
 }

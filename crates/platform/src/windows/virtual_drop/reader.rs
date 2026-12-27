@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The thread that talks to the program dropped files come from (#456).
 //!
 //! Every call into the source runs here: getting an item's contents, reading its stream, saving
@@ -183,7 +187,7 @@ pub(super) struct ReadDone {
     pub(super) asked: usize,
     /// How many arrived, at most `asked`.
     pub(super) got: usize,
-    /// What the stream said: `S_FALSE` at its end.
+    /// What the stream said: `S_FALSE` at its end, and with some streams before it.
     pub(super) hr: HRESULT,
     /// How long the source took.
     pub(super) took: Duration,
@@ -202,6 +206,16 @@ impl ReadDone {
             took: Duration::ZERO,
             pinned: false,
         }
+    }
+
+    /// Whether it gave less than the stream was asked for.
+    pub(super) fn short(&self) -> bool {
+        let asked = if self.pinned {
+            self.asked.min(FIRST_CHUNK)
+        } else {
+            self.asked
+        };
+        self.got < asked
     }
 }
 
@@ -409,7 +423,11 @@ impl Link {
 
     /// The next message from the source's thread on `from`. Cancel ends the wait, and interrupts
     /// the call the thread is making.
-    fn wait_for<T>(&self, from: &flume::Receiver<T>, cancel: &AtomicBool) -> Result<T, Stop> {
+    fn wait_for<T: 'static>(
+        &self,
+        from: &flume::Receiver<T>,
+        cancel: &AtomicBool,
+    ) -> Result<T, Stop> {
         loop {
             match from.try_recv() {
                 Ok(message) => return Ok(message),

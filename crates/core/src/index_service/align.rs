@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Bringing the installed index in line with the rules when they change (exclusions, default
 //! exclusions added back, build folders skipped), without a rebuild ([`Index::align`]): at
 //! startup for a saved index that followed other rules, and while running when settings change.
@@ -105,6 +109,7 @@ impl Shared {
             return Some(Vec::new());
         };
         drop(delta);
+        self.count_items();
         let limit = super::merge_policy::burst_limit(index.size_bytes()) as u64;
         if aligned.taken_back_items.is_none_or(|items| items > limit) {
             log::info!(
@@ -119,7 +124,7 @@ impl Shared {
         let mut dropped = false;
         let mut only_in_delta = 0;
         {
-            let mut current = self.delta.write();
+            let mut current = self.delta_mut();
             if let Some(delta) = current.as_mut().filter(|d| Arc::ptr_eq(d.main(), &index)) {
                 let delta = Arc::make_mut(delta);
                 let mut skipped = self.skipped.lock();

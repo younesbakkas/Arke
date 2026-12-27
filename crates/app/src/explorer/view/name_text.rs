@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! An item's name with the words a search found marked (#1133, #1331).
 //!
 //! The text is laid out, cut off and drawn as any name is: one run, so a marked name is as wide as
@@ -10,11 +14,14 @@
 //!   word is in there.
 //! - A glyph that draws several letters (a ligature, an emoji of several parts) is marked whole.
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, Pixels,
-    SharedString, TextAlign, TextLayout, Window, WrapBoundary, fill, point, size,
+    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId,
+    InspectorElementId, IntoElement, LayoutId, Pixels, SharedString, Style, TextAlign, TextLayout,
+    Window, WrapBoundary, fill, point, relative, size,
 };
 
 use crate::theme;
@@ -24,6 +31,7 @@ pub(in crate::explorer) struct NameText {
     name: SharedString,
     found: Vec<Range<usize>>,
     wash: gpui::Rgba,
+    whole: Option<Rc<Cell<bool>>>,
 }
 
 impl NameText {
@@ -33,7 +41,26 @@ impl NameText {
         found: Vec<Range<usize>>,
         wash: gpui::Rgba,
     ) -> Self {
-        Self { name, found, wash }
+        Self {
+            name,
+            found,
+            wash,
+            whole: None,
+        }
+    }
+
+    /// Sets `whole` as it is laid out in its place: whether nothing of the name is cut off.
+    pub(super) fn telling(mut self, whole: Option<Rc<Cell<bool>>>) -> Self {
+        self.whole = whole;
+        self
+    }
+
+    /// The name in the middle of all the width there is, `tag` right before its letters.
+    pub(super) fn beside(self, tag: impl IntoElement) -> TaggedName {
+        TaggedName {
+            tag: tag.into_any_element(),
+            name: self,
+        }
     }
 
     /// Paints the marks under the text laid out as `layout`.
@@ -123,6 +150,9 @@ impl Element for NameText {
     ) {
         self.name
             .prepaint(id, inspector_id, bounds, layout, window, cx);
+        if let Some(whole) = &self.whole {
+            whole.set(kept(&layout.text(), &self.name) == self.name.len());
+        }
     }
 
     fn paint(
@@ -141,6 +171,126 @@ impl Element for NameText {
         self.name
             .paint(id, inspector_id, bounds, layout, &mut (), window, cx);
     }
+}
+
+/// A centered name and the tag before it ([`NameText::beside`]). The name stands where it would
+/// without the tag: as much is kept free after it as the tag takes before it, less what the tag
+/// may stand out into the tile's margin (`s_4`). The tag is placed by the letters as they are
+/// drawn, which on several lines are narrower than the room they wrap in.
+pub(super) struct TaggedName {
+    tag: AnyElement,
+    name: NameText,
+}
+
+/// The name's place in the layout, and how wide the tag is.
+pub(super) struct TaggedLayout {
+    id: LayoutId,
+    name: TextLayout,
+    tag_w: Pixels,
+}
+
+impl Element for TaggedName {
+    type RequestLayoutState = TaggedLayout;
+    type PrepaintState = Bounds<Pixels>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, TaggedLayout) {
+        let tag = self
+            .tag
+            .layout_as_root(AvailableSpace::min_size(), window, cx);
+        let (name_id, name) = self.name.request_layout(id, inspector_id, window, cx);
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.min_size.height = tag.height.into();
+        let aside = tag.width - theme::s_4();
+        style.padding.left = aside.into();
+        style.padding.right = aside.into();
+        let state = TaggedLayout {
+            id: name_id,
+            name,
+            tag_w: tag.width,
+        };
+        (window.request_layout(style, [name_id], cx), state)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut TaggedLayout,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Bounds<Pixels> {
+        let room = window.layout_bounds(layout.id);
+        self.name
+            .prepaint(id, inspector_id, room, &mut layout.name, window, cx);
+        let letters = letters_w(&layout.name).min(room.size.width);
+        let left = room.center().x - letters / 2. - layout.tag_w;
+        let at = window.pixel_snap_point(point(left, bounds.top()));
+        self.tag.prepaint_at(at, window, cx);
+        room
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        layout: &mut TaggedLayout,
+        room: &mut Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.tag.paint(window, cx);
+        self.name.paint(
+            id,
+            inspector_id,
+            *room,
+            &mut layout.name,
+            &mut (),
+            window,
+            cx,
+        );
+    }
+}
+
+/// How wide the widest row of a text is as drawn. The layout's own width is that of the room it
+/// wraps in once there are several rows.
+fn letters_w(layout: &TextLayout) -> Pixels {
+    let lines = layout.line_layouts().into_iter().map(|line| {
+        let shaped = &line.unwrapped_layout;
+        let starts = line.wrap_boundaries.iter().filter_map(|at| {
+            let glyph = shaped.runs.get(at.run_ix)?.glyphs.get(at.glyph_ix)?;
+            Some(glyph.position.x)
+        });
+        widest(starts, shaped.width)
+    });
+    lines.fold(Pixels::ZERO, Pixels::max)
+}
+
+/// The widest row of a line `width` long whose rows after the first start at `starts`.
+fn widest(starts: impl Iterator<Item = Pixels>, width: Pixels) -> Pixels {
+    let mut from = Pixels::ZERO;
+    let mut most = Pixels::ZERO;
+    for to in starts.chain([width]) {
+        most = most.max(to - from);
+        from = to;
+    }
+    most
 }
 
 /// How much of `name`, in bytes, `shown` starts with: all of it, or what is left before the "…"
@@ -257,6 +407,14 @@ mod tests {
         glyphs.rotate_left(2);
         let found = spans(glyphs, &[px(0.)], px(50.), 8, |bytes| bytes.start == 6);
         assert_eq!(found, [(0, px(20.)..px(30.))]);
+    }
+
+    #[test]
+    fn the_widest_row_is_what_counts() {
+        let of = |starts: &[f32], width| widest(starts.iter().map(|&x| px(x)), px(width));
+        assert_eq!(of(&[], 40.), px(40.));
+        assert_eq!(of(&[30.], 90.), px(60.));
+        assert_eq!(of(&[50.], 90.), px(50.));
     }
 
     #[test]

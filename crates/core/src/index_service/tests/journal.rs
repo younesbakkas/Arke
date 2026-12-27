@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Tests of following the change journal, across restarts and gaps.
 
 use super::*;
@@ -135,6 +139,80 @@ fn the_service_going_away_is_followed_again_not_rebuilt() {
     assert_eq!(fs.read_dir_calls(), walked, "nothing walked again");
     assert_eq!(svc.rebuilds(), rebuilds, "no rebuild");
     drop(svc);
+}
+
+/// What changed while a rebuild ran is recorded into the index it made, however many changes
+/// that is (the journal hands them over at once when it ends): on a slow disk they used to be the
+/// reason for the next rebuild, whose end was the same, over and over.
+#[test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn changes_made_during_a_rebuild_do_not_start_the_next() {
+    let (_, cache, _tmp) = temp_cache("again");
+    let me = Path::new(r"C:\Users\me");
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        me,
+        vec![Entry::new("report.docx", EntryKind::File, 1, None, 0)],
+    );
+    let journal = FakeJournal::new(3);
+    // More than BURST_MAX files made at once.
+    let burst = |what: &str| {
+        let changes = (0..=BURST_MAX)
+            .map(|i| {
+                let name = format!("{what}-{i}.txt");
+                fs.add_file(me, &name, 1);
+                crate::journal::Change::at(me.join(name), false)
+            })
+            .collect();
+        journal.push_batch(changes);
+    };
+    let settled = |svc: &IndexService| {
+        ready(svc)
+            && svc.status().live
+            && svc.shared.pending.lock().is_empty()
+            && !svc.shared.draining.load(Ordering::Acquire)
+    };
+    let has_last_of = |svc: &IndexService, what: &str| {
+        let name = format!("{what}-{BURST_MAX}.txt");
+        found(svc, &name).contains(&me.join(&name).display().to_string())
+    };
+
+    // During the first build, which nothing follows yet.
+    fs.hang(me);
+    let svc = IndexService::start(
+        Arc::clone(&fs) as Arc<dyn Fs>,
+        journal_opts(&cache, &journal),
+        || {},
+    );
+    wait("the walk is at the folder", || fs.listings_of(me) == 1);
+    burst("first");
+    fs.release(me);
+    wait("built and caught up", || settled(&svc));
+    assert!(has_last_of(&svc, "first"));
+
+    // During one while changes are followed, in two parts.
+    fs.hang(me);
+    let listed = fs.listings_of(me);
+    svc.rebuild();
+    wait("the walk is at the folder again", || {
+        fs.listings_of(me) > listed
+    });
+    burst("second");
+    burst("third");
+    fs.release(me);
+    wait("rebuilt and caught up", || {
+        settled(&svc) && svc.rebuilds() == 2
+    });
+    for what in ["first", "second", "third"] {
+        assert!(has_last_of(&svc, what), "{what}");
+    }
+    // Long enough for the periodic check to start one that was scheduled.
+    std::thread::sleep(DEFERRED_RETRY * 10);
+    assert_eq!(
+        svc.rebuilds(),
+        2,
+        "none but the first and the one asked for"
+    );
 }
 
 /// What the index has under folder `dir`, as paths relative to it, sorted (none when it doesn't

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! WebDAV client (RFC 4918 subset): PROPFIND depth 1 for listing, GET, PUT, MKCOL, MOVE and
 //! DELETE. HTTP itself goes through a [`Transport`] (WinHTTP in Arke, so Windows' certificate
 //! store and proxy settings apply).

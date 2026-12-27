@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Windows' RedirectionGuard, inherited from Inno Setup (#406).
 //!
 //! Inno Setup 6.7.0 and later turn this mitigation on for Setup. 6.7.0 to 6.7.3 pass it on to the

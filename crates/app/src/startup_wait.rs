@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! How long startup waits for the files it reads in the background (settings, the folder views):
 //! until the first window's graphics devices exist, which the window waits for anyway, and no
 //! longer. A file that is there by then is applied before the first window opens (its saved size,
@@ -26,7 +30,7 @@ fn devices_ready() -> Option<&'static flume::Receiver<()>> {
 
 /// Waits for `file`'s result until the first window's devices are ready; `None` if they were
 /// first (or the read thread ended without a result).
-pub(crate) fn for_read<T>(file: &flume::Receiver<T>) -> Option<T> {
+pub(crate) fn for_read<T: 'static>(file: &flume::Receiver<T>) -> Option<T> {
     let Some(ready) = devices_ready() else {
         return without_devices(file);
     };
@@ -40,7 +44,7 @@ pub(crate) fn for_read<T>(file: &flume::Receiver<T>) -> Option<T> {
 
 /// No devices are made ahead, so there is nothing to wait for but the read itself.
 #[cfg(windows)]
-fn without_devices<T>(file: &flume::Receiver<T>) -> Option<T> {
+fn without_devices<T: 'static>(file: &flume::Receiver<T>) -> Option<T> {
     // A test or a start without a desktop reads from a local folder.
     file.recv().ok()
 }
@@ -49,7 +53,7 @@ fn without_devices<T>(file: &flume::Receiver<T>) -> Option<T> {
 /// (the reads are done in 1-2 ms on a local disk; this only keeps a slow `$HOME` from holding up
 /// the first window).
 #[cfg(not(windows))]
-fn without_devices<T>(file: &flume::Receiver<T>) -> Option<T> {
+fn without_devices<T: 'static>(file: &flume::Receiver<T>) -> Option<T> {
     const NO_DEVICE_EVENT: std::time::Duration = std::time::Duration::from_millis(60);
     file.recv_timeout(NO_DEVICE_EVENT).ok()
 }

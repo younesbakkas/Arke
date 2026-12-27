@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests for idle cost: a window with nothing changing asks for no redraws, the progress ring
 //! redraws on its own ~30 fps timer instead of every display frame, and with no window left Arke
 //! frees its caches (`resident.rs`).

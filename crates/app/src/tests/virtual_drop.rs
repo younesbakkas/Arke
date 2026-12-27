@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests for virtual files dropped from other programs (#206): Outlook attachments,
 //! browser images, files in zip folders.
 
@@ -103,6 +107,53 @@ fn virtual_files_dropped_on_a_folder_land_there(cx: &mut TestAppContext) {
         ])
     );
     view.update(cx, |v, _| assert_eq!(v.error, None));
+}
+
+/// Files an archive manager only extracts as they are dropped (#2596): it is asked for them on
+/// another thread, they are held before the drop returns, and they land in the folder they were
+/// dropped on. One that doesn't answer other threads is asked on this one.
+#[gpui::test]
+fn files_made_on_the_drop_are_asked_for_aside(cx: &mut TestAppContext) {
+    let _com = crate::platform::windows::virtual_drop::ComThread::init();
+    let (base, _guard) = crate::platform::windows::virtual_drop::tests::scratch("late");
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\a", vec![]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\a");
+    wait_until(cx, &view, "load", loaded(r"C:\a"));
+    cx.run_until_parked();
+
+    for (count, bound) in [(1, false), (2, true)] {
+        let made = base.join(format!("made-{count}.txt"));
+        std::fs::write(&made, b"hello").unwrap();
+        let source = FakeSource::denying(made);
+        let source = if bound { source.bound_here() } else { source };
+        inject(source.data());
+        let (bounds, row) = view.update(cx, |v, _| (v.list_bounds_for_test(), v.row_height()));
+        let at = point(bounds.left() + px(200.), bounds.top() + row * 6.);
+        cx.simulate_event(FileDropEvent::Entered {
+            position: at,
+            paths: ExternalPaths(vec![base.join("not there yet")].into()),
+        });
+        cx.simulate_event(FileDropEvent::Submit { position: at });
+        wait_until(cx, &view, "drop done", |v| {
+            v.running.count() == 0 && shell.ops().len() == count
+        });
+        let ops = shell.ops();
+        let Some(FileOp::Move { sources, dest }) = ops.last() else {
+            panic!("a move expected: {ops:?}");
+        };
+        assert_eq!(dest, Path::new(r"C:\a"));
+        let [held] = sources.as_slice() else {
+            panic!("one file expected: {sources:?}");
+        };
+        assert!(held.ends_with(format!("made-{count}.txt")), "{held:?}");
+        assert!(
+            held.starts_with(std::env::temp_dir().join("Arke drops")),
+            "{held:?}"
+        );
+        view.update(cx, |v, _| assert_eq!(v.error, None));
+    }
 }
 
 /// Virtual files dropped on a folder's row (out of a zip folder onto a folder beside it) land
@@ -339,6 +390,49 @@ fn virtual_files_on_the_clipboard_are_pasted(cx: &mut TestAppContext) {
     let copy = ::windows::Win32::System::Ole::DROPEFFECT_COPY.0;
     let told: Vec<u32> = seen.told.lock().iter().map(|(_, effect)| *effect).collect();
     assert_eq!(told, [copy, copy]);
+}
+
+/// #1705: files described without sizes, a copy cable's, are written into the folder pasted into
+/// and nowhere before: the cable's program looks for where they are made, and brings the real
+/// files there. With a name taken there, they go through a folder of Arke's own, and it asks.
+#[gpui::test]
+fn virtual_files_without_sizes_are_pasted_in_place(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().to_path_buf();
+    let fs = FakeFs::new();
+    fs.insert_dir(&dest, vec![]);
+    let shell = Arc::new(FakeShell::default());
+    let path = dest.to_string_lossy().into_owned();
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), &path);
+    wait_until(cx, &view, "load", loaded(&path));
+    cx.run_until_parked();
+
+    let offer = || {
+        let source = FakeSource::new(vec![
+            FakeItem::folder("Temporary"),
+            FakeItem::of_unknown_size(r"Temporary\mark", b"0123456789"),
+        ]);
+        *shell.virtual_clipboard.lock() = Some(FakeClipboardData(source.data()));
+    };
+    offer();
+    cx.simulate_keystrokes("ctrl-v");
+    let mark = dest.join("Temporary").join("mark");
+    wait_until(cx, &view, "paste done", |v| {
+        v.running.count() == 0 && mark.is_file()
+    });
+    assert_eq!(std::fs::read(&mark).unwrap(), b"0123456789");
+    assert!(shell.ops().is_empty(), "nothing moved: {:?}", shell.ops());
+    let undo =
+        cx.update(|_, cx| crate::explorer::UndoHistory::last(cx).map(|last| last.undo.clone()));
+    assert_eq!(undo, Some(Undo::Remove(vec![dest.join("Temporary")])));
+
+    // Taken now: moved in like any other virtual files.
+    offer();
+    cx.simulate_keystrokes("ctrl-v");
+    wait_until(cx, &view, "moved in", |v| {
+        v.running.count() == 0 && !shell.ops().is_empty()
+    });
+    assert!(matches!(shell.ops().as_slice(), [FileOp::Move { .. }]));
 }
 
 /// Files listed on disk (`CF_HDROP`) paste the way they always did, even when virtual files

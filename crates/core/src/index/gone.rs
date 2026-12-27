@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What changed in an installed index without making a new one: items taken out since it was
 //! built (a bit per item, so a search skips them; removed, or changed with a copy in the delta,
 //! [`super::Delta`]), and folders whose contents the rules leave out now, or go into again,

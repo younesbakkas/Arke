@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The file clipboard, in the formats Explorer reads and writes (CF_HDROP and Preferred
 //! DropEffect, or the shell's own data object), and owned global memory for it.
 
@@ -432,9 +436,12 @@ pub fn clipboard_seq() -> u32 {
 
 /// Whether the clipboard offers files, on disk or virtual. Doesn't open it.
 pub fn clipboard_has_files() -> bool {
-    // SAFETY: only checks format availability; non-blocking.
-    unsafe { IsClipboardFormatAvailable(u32::from(CF_HDROP.0)) }.is_ok()
-        || crate::windows::virtual_drop::clipboard_has_virtual_files()
+    clipboard_has_paths() || crate::windows::virtual_drop::clipboard_has_virtual_files()
+}
+
+/// Whether the clipboard offers files with paths of their own. Doesn't open it.
+pub fn clipboard_has_paths() -> bool {
+    offers(u32::from(CF_HDROP.0))
 }
 
 /// The registered `PNG` clipboard format, which programs that keep a picture's transparency offer.

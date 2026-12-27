@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The one line a file operation leaves in `arke.log` when it ends, so "the copy got stuck" or
 //! "some items failed" can be read from the log without asking.
 //!

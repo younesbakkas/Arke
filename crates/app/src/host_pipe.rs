@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What Arke's helper processes and Arke share to talk (the menu host `shell_host.rs`, the
 //! thumbnail host `thumb_host.rs`, the phone host `phone_host.rs`): one JSON message per line
 //! over the host's stdin and stdout, and raw bytes in frames ([`Out::Bytes`]) for what is big.

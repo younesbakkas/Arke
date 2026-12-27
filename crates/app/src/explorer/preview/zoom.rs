@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Quick Look's zoom: an image fits the stage until the wheel zooms it or a click shows it at
 //! actual size; everything else zooms in steps with Ctrl+wheel or Ctrl+= and Ctrl+-.
 

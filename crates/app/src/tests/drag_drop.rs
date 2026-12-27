@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests: dragging and dropping, inside Arke and out to Windows.
 
 use super::*;
@@ -1584,15 +1588,36 @@ fn the_copy_drag_default_copies_on_the_same_drive(cx: &mut TestAppContext) {
 #[gpui::test]
 #[cfg_attr(not(windows), ignore = "written with Windows paths")]
 fn files_dropped_on_a_program_open_with_it(cx: &mut TestAppContext) {
+    a_file_is_dropped_on("tool.exe", cx);
+}
+
+/// A script the system runs with the files dropped on it (#1268, #2057), found out in the
+/// background once the drag is under way.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn files_dropped_on_a_script_run_it(cx: &mut TestAppContext) {
+    let (tx, rx) = flume::unbounded::<()>();
+    let facts = &crate::type_facts::TAKES_FILES;
+    facts.start(|ext| ext == "py", move || tx.send(()).unwrap());
+    assert!(!facts.of("py") && !facts.of("ps1"), "not known yet");
+    rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    a_file_is_dropped_on("resize.py", cx);
+    assert!(!facts.of("ps1"));
+}
+
+fn a_file_is_dropped_on(program_name: &str, cx: &mut TestAppContext) {
     use crate::explorer::drop_policy::Label;
     use gpui::{Modifiers, MouseButton, point, px};
     let fs = FakeFs::new();
-    fs.insert_dir(r"C:\d", vec![file("tool.exe", 1), file("x.txt", 1)]);
+    fs.insert_dir(r"C:\d", vec![file(program_name, 1), file("x.txt", 1)]);
     let shell = Arc::new(FakeShell::default());
     let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\d");
     wait_until(cx, &view, "load", loaded(r"C:\d"));
     cx.run_until_parked();
-    let program = cx.debug_bounds("row-0").expect("tool.exe's row").center();
+    let program = cx
+        .debug_bounds("row-0")
+        .expect("the program's row")
+        .center();
     // On its name: the row's blank space would draw a marquee (#917).
     let x = cx
         .debug_bounds("name:x.txt")
@@ -1619,7 +1644,7 @@ fn files_dropped_on_a_program_open_with_it(cx: &mut TestAppContext) {
     assert_eq!(
         *shell.programs_run.lock(),
         [(
-            PathBuf::from(r"C:\d\tool.exe"),
+            Path::new(r"C:\d").join(program_name),
             vec![PathBuf::from(r"C:\d\x.txt")]
         )]
     );

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Fast Recycle Bin (on by default, can be turned off in settings; #9).
 //!
 //! Sending a big folder to the Recycle Bin through the Windows engine (`IFileOperation`, or the

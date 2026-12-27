@@ -310,4 +310,8 @@ next time you see a double one. The name is also a nod to the Arc browser.
 [AGPL-3.0](LICENSE). Third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), the
 dependencies' license texts in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
+You can fork and change Arke. If you publish a modified version, keep the copyright notice, say that
+it is modified, and give it its own name and logo: see [NOTICE](NOTICE) and
+[TRADEMARK.md](TRADEMARK.md).
+
 Copyright © 2026 Koimsurai ([NOTICE](NOTICE))

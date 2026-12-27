@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Drags across the window: handing the files to Windows drag and drop as they leave it, ending a
 //! drag on any release, and tidying up after one.
 
@@ -30,24 +34,26 @@ impl Workspace {
                     let shell = Arc::clone(&shell);
                     let moved = Arc::clone(&shell);
                     window.on_mouse_event(move |e: &gpui::MouseMoveEvent, phase, window, cx| {
-                        // A finger's drag stays in Arke: Windows' drag loop reads the mouse
-                        // button, which a finger doesn't hold, and would drop at once (#378).
                         if phase != gpui::DispatchPhase::Bubble
                             || e.pressed_button.is_none_or(|b| !drags(b, cx))
-                            || cx.has_global::<crate::touch_hold::TouchPress>()
                         {
                             return;
                         }
                         let size = window.viewport_size();
                         // Over another program's window on top of Arke (a launcher toolbar, an
                         // always-on-top window) counts as outside: the drop is for it (#128).
+                        // Not asked for a finger: the mouse pointer is where the mouse left it,
+                        // not under the finger, until the drag loop moves it there (#1621).
                         let in_view = e.position.x >= px(0.)
                             && e.position.y >= px(0.)
                             && e.position.x < size.width
                             && e.position.y < size.height;
-                        let inside =
-                            in_view && !moved.covered_at_cursor(Explorer::owner_from(window));
-                        if !inside {
+                        let inside = in_view
+                            && (cx.has_global::<crate::touch_hold::TouchPress>()
+                                || !moved.covered_at_cursor(Explorer::owner_from(window)));
+                        if inside {
+                            super::shelf_hint::drag_moved(e.position, window, cx);
+                        } else {
                             if cx.has_global::<crate::explorer::PendingDragOut>() {
                                 log::info!(
                                     "drag out: handing over at {:?} ({})",
@@ -158,6 +164,7 @@ impl Workspace {
             self.close_tab_ghost(cx);
             self.sidebar.update(cx, |s, _| s.favorite_drag.end_tile());
             pindrop::clear(cx);
+            super::shelf_hint::drag_ended(cx);
             crate::explorer::forget_shortcuts(cx);
         }
     }
@@ -293,6 +300,9 @@ fn hand_drag_to_windows(
                 cx.set_global(pending);
             } else {
                 crate::explorer::stop_drag(window, cx);
+                // The finger that held the drag was lifted in Windows' drag loop, which GPUI's
+                // touch handling doesn't hear of: the next drag is not a finger's (#1621).
+                crate::touch_hold::end_touch_press(cx);
             }
             window.refresh();
         });

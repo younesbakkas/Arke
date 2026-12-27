@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What is wrong with a translation: the checks `merge` makes before it writes anything, and
 //! `cargo xtask i18n check` (and the test over every language) makes over the locale files.
 //!

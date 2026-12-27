@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Fallback when archiveint.dll is missing (Windows 10, Server 2019/2022): `System32\tar.exe`.
 //!
 //! tar.exe is used only as a decoder: `tar.exe --format pax -cf - @-` reads the archive from stdin
@@ -21,7 +25,7 @@
 //!   ([`extract_staged`]), under the same check.
 
 use super::contents::{Each, Found};
-use super::rar_sums::{self, Sums};
+use super::rar_sums::{self, Stated, Sums};
 use super::system::system_dir;
 use super::{
     ArchiveError, ArchiveKind, ArchiveListing, CountingReader, Dest, ExtractOptions,
@@ -304,7 +308,9 @@ fn status_error(kind: ArchiveKind, code: i32, message: String) -> Option<Archive
     // Its own extraction skips a name that doesn't fit the code page, and says so.
     let name = lower.contains("unreadable filename");
     Some(if lower.contains("encrypt") {
-        ArchiveError::Encrypted
+        ArchiveError::Locked {
+            format: kind.label(),
+        }
     } else if code.cast_unsigned() == STATUS_ACCESS_VIOLATION || name {
         ArchiveError::TarNames { source }
     } else if lower.contains("unrecognized archive format")
@@ -399,8 +405,14 @@ pub(super) fn extract(
     if kind != ArchiveKind::Rar {
         return extract_stream(tar, kind, archive, None, places, opts);
     }
-    let Some(sums) = rar_sums::read(&super::rar_volumes(archive)) else {
-        return extract_staged(tar, kind, archive, None, places, opts);
+    let sums = match rar_sums::read(&super::rar_volumes(archive)) {
+        Stated::Sums(sums) => sums,
+        Stated::Locked => {
+            return Err(ArchiveError::Locked {
+                format: kind.label(),
+            });
+        }
+        Stated::Unsure => return extract_staged(tar, kind, archive, None, places, opts),
     };
     match extract_stream(tar, kind, archive, Some(&sums), places, opts) {
         Err(first) if broke_stream(&first) => {
@@ -813,7 +825,7 @@ fn staged_try(
                 // the check is what is known.
                 return Err(Failure::Found(match outcome {
                     Err(
-                        why @ (ArchiveError::Encrypted
+                        why @ (ArchiveError::Locked { .. }
                         | ArchiveError::TarNames { .. }
                         | ArchiveError::SystemUnsupported { .. }),
                     ) => why,
@@ -898,7 +910,12 @@ fn place_staged(
         };
         match fs::symlink_metadata(&target) {
             Ok(there) if written(&there) => summary.files += 1,
-            Ok(_) => summary.skipped_existing += 1,
+            Ok(_) => {
+                summary.skipped_existing += 1;
+                if let Some(taken) = opts.taken {
+                    taken(&target);
+                }
+            }
             Err(_) => {
                 // Before it moves, so it is never in the destination without its mark.
                 into.mark().put_keeping_date(&from);
@@ -1054,6 +1071,7 @@ mod tests {
             local_time: &|_| None,
             password: None,
             workers: 1,
+            taken: None,
         }
     }
 
@@ -1183,7 +1201,7 @@ mod tests {
             rar_sums::build::archive(false, &[file("a.exe", FIRST), file("b.exe", SECOND)]),
         )
         .unwrap();
-        let sums = rar_sums::read(&[&archive]).unwrap();
+        let sums = rar_sums::read(&[&archive]).sums().unwrap();
         let root = dir.path().join("staged");
         fs::create_dir(&root).unwrap();
         for (name, data) in files {
@@ -1376,7 +1394,7 @@ mod tests {
         ));
         assert!(matches!(
             status_error(kind, 1, "tar.exe: Encrypted file is unsupported".into()),
-            Some(ArchiveError::Encrypted)
+            Some(ArchiveError::Locked { format: "RAR" })
         ));
         let other = status_error(kind, 2, "tar.exe: Truncated input file".into());
         assert!(

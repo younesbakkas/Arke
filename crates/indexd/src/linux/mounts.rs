@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The system's mounts (`/proc/self/mountinfo`) and what the service makes of them: which file
 //! system a root is on, whether it can follow it, and the path a changed item has where Arke sees
 //! it. The table and its readings are `arke_core::mounts`, shared with the index walk and the

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Counting the space under the items, on a background thread: from the search index, the
 //! drive's file table or a walk, with the progress reports cut down to what the window draws.
 

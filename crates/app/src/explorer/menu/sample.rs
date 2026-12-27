@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The menus Settings › Context menu › Customize menu order draws, one for each kind of menu
 //! (#1431): every row that kind can have, named as the real menus name them, put in the layout's
 //! order the way the real ones are (`as_set`), with the pinned commands in their spots. So the
@@ -11,13 +15,16 @@ use rust_i18n::t;
 
 use super::access::own_access;
 use super::build::{
-    add_cloud_items, archive_menu, buttons_as_rows, file_pin_label, hide_entries, more_options,
-    order_slot, pin_label, remote_menu,
+    add_cloud_items, add_custom_rows, archive_menu, buttons_as_rows, command_entry, file_pin_label,
+    hide_entries, more_options, order_slot, pin_label, remote_menu,
 };
 use super::open_with::open_with_submenu;
+use super::submenus::folded;
+use super::tags::{is_tags, tags_submenu};
 use super::{KEYED, MenuCommand, MenuEntry, MenuItem, action, decorate, item, lab, lab_with};
 use crate::assets::Icon;
-use crate::menu_layout::{self, Place, Plan, Slot, Token};
+use crate::custom_commands::CustomCommand;
+use crate::menu_layout::{self, Place, Plan, Put, Slot, Submenu, Token};
 use crate::settings::Settings;
 use crate::shell::Access;
 
@@ -88,7 +95,7 @@ impl MenuKind {
     }
 
     /// Every row this kind of menu can have, as built.
-    fn built(self) -> Vec<MenuEntry> {
+    pub(super) fn built(self) -> Vec<MenuEntry> {
         match self {
             Self::File => file(false),
             Self::Folder => folder(),
@@ -101,6 +108,25 @@ impl MenuKind {
             Self::Search => file(true),
             Self::Side => side(),
         }
+    }
+
+    /// [`Self::built`], with the user's commands `own` that this kind of menu can have.
+    fn built_with(self, own: &[CustomCommand]) -> Vec<MenuEntry> {
+        let mut rows = self.built();
+        let shown = own.iter().filter(|command| match self {
+            Self::File | Self::Search => command.files,
+            Self::Folder => command.folders,
+            Self::Side => command.folders || command.files,
+            Self::Background => command.background,
+            Self::Several => {
+                (command.files || command.folders)
+                    && !command.parsed().is_ok_and(|line| line.takes_one())
+            }
+            Self::Archive | Self::Remote => false,
+        });
+        let shown = shown.map(|c| (c.key(), c.name.clone())).collect();
+        add_custom_rows(&mut rows, shown, KEYED);
+        rows
     }
 }
 
@@ -131,14 +157,30 @@ pub(crate) struct ShownRow {
     pub(crate) enabled: bool,
     /// What moves with it; `None` for a row that goes with none (it can't be dragged).
     pub(crate) owner: Option<Owner>,
+    /// What is in it, when it is a submenu of the user's own (`menu_layout::Token::Submenu`), or
+    /// "More options".
+    pub(crate) inside: Option<Inside>,
+}
+
+/// What a submenu of the user's own has in it. The menu itself shows the submenu only when it has
+/// a row; here it is always there, so that something can be put into it. In "More options": the
+/// other programs' items as they were the last time, those pinned or turned off left out.
+#[derive(Default)]
+pub(crate) struct Inside {
+    pub(crate) rows: Vec<Shown>,
+    /// It has something in other menus, or something that is turned off; in "More options", pinned.
+    pub(crate) elsewhere: bool,
 }
 
 /// A button of the icon row as Settings draws it.
 pub(crate) struct ShownButton {
     pub(crate) label: SharedString,
     pub(crate) glyph: Option<Icon>,
-    /// Its entry (`menu_layout::BUTTONS`); `None` for New folder, which stays in the row.
-    pub(crate) key: Option<&'static str>,
+    pub(crate) image: Option<Arc<RenderImage>>,
+    /// Its name is under it, as for every button of the row or for none ([`Plan::names_buttons`]).
+    pub(crate) named: bool,
+    /// What moves with it: an entry or a pinned command.
+    pub(crate) owner: Owner,
 }
 
 /// A place of a menu as Settings draws it.
@@ -149,28 +191,32 @@ pub(crate) enum Shown {
     Icons(Vec<ShownButton>),
 }
 
-/// The layout that draws the menu of `kind` as it is built, with the commands `pinned`: where the
-/// first change made to it starts from.
-pub(crate) fn built_layout(kind: MenuKind, pinned: &[String]) -> Vec<Token> {
-    menu_layout::of_menu(kind.built().iter().map(order_slot), pinned)
+/// The layout that draws the menu of `kind` as it is built, with the user's commands `own` and
+/// the commands `pinned`: where the first change made to it starts from.
+pub(crate) fn built_layout(kind: MenuKind, own: &[CustomCommand], pinned: &[String]) -> Vec<Token> {
+    let keys = crate::custom_commands::keys(own);
+    menu_layout::of_menu(kind.built_with(own).iter().map(order_slot), &keys, pinned)
 }
 
 /// The menu of `kind` as the settings `settings` make it: the rows turned off left out (they are
 /// in Settings' box), the icon row first, as the menu opening down from the pointer has it.
 pub(crate) fn sample(kind: MenuKind, settings: &Settings) -> Vec<Shown> {
     let pinned = &settings.menu_pinned;
-    let plan = menu_layout::plan(&settings.menu_layout, pinned);
-    let built = kind.built();
+    let own = crate::custom_commands::keys(&settings.commands);
+    let plan = menu_layout::plan(&settings.menu_layout, &own, pinned);
+    let mut built = kind.built_with(&settings.commands);
+    if !settings.tags_on {
+        built.retain(|entry| !is_tags(entry));
+    }
     let layout = if plan.is_some() {
-        menu_layout::resolve(&settings.menu_layout, pinned)
+        menu_layout::resolve(&settings.menu_layout, &own, pinned)
     } else {
-        menu_layout::of_menu(built.iter().map(order_slot), pinned)
+        menu_layout::of_menu(built.iter().map(order_slot), &own, pinned)
     };
     let mut entries = match &plan {
         Some(plan) => {
-            menu_layout::arrange(buttons_as_rows(built, plan, None), plan, order_slot, || {
-                MenuEntry::Separator
-            })
+            let rows = buttons_as_rows(built, plan, None);
+            menu_layout::arrange(rows, plan, order_slot, || MenuEntry::Separator, folded)
         }
         None => built,
     };
@@ -179,82 +225,200 @@ pub(crate) fn sample(kind: MenuKind, settings: &Settings) -> Vec<Shown> {
     // The places the rows have in the layout, as built too: what a drag moves.
     let own_plan = Plan::of(&layout);
     let places: &Plan = plan.as_deref().unwrap_or(&own_plan);
+    let named = places.names_buttons(&settings.menu_hidden);
+    let mut icons = take_buttons(&mut entries, places, named);
     let more = entries
         .iter()
         .position(|e| matches!(e, MenuEntry::Submenu { shell: true, .. }));
-    let spots: Vec<(usize, String)> = match (more, &plan) {
-        (Some(slot), Some(plan)) => menu_layout::pin_spots(&entries, slot, plan, order_slot),
-        (Some(slot), None) => pinned.iter().map(|key| (slot, key.clone())).collect(),
-        (None, _) => Vec::new(),
-    };
     // Other programs' items in the box, pinned ones too, which keep their place in the layout.
     let hidden = settings.menu_hidden.iter();
     let hidden: Vec<&str> = hidden.filter_map(|h| menu_layout::item_of(h)).collect();
-    let items: Vec<crate::menu_rows::Row> = if settings.expand_more_options && more.is_some() {
-        crate::menu_rows::known_items(|of| kind.has_items_of(of))
-            .into_iter()
-            .filter(|row| !pinned.contains(&row.text) && !hidden.contains(&row.text.as_str()))
-            .collect()
+    let mut others = if more.is_some() {
+        others_items(kind, pinned, &hidden)
     } else {
-        Vec::new()
+        Inside::default()
     };
-    let mut shown: Vec<(Shown, Option<Place>)> = Vec::with_capacity(entries.len() + spots.len());
-    let mut icons = None;
-    let mut owner: Option<Owner> = None;
-    let mut place: Option<Place> = None;
-    for (ix, entry) in entries.into_iter().enumerate() {
-        let here = |(at, key): &&(usize, String)| *at == ix && !hidden.contains(&key.as_str());
-        for (_, key) in spots.iter().filter(here) {
-            let at = places
-                .pins()
-                .iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, p)| *p);
-            shown.push((Shown::Row(pinned_row(key)), at.or(place)));
-        }
-        match order_slot(&entry) {
-            Slot::Line => {
-                shown.push((Shown::Line(None), None));
-                continue;
-            }
-            Slot::Last => {
-                if let MenuEntry::Actions(buttons) = entry {
-                    icons = Some(Shown::Icons(buttons.iter().map(button).collect()));
-                }
-                continue;
-            }
-            Slot::Entry(key) => {
-                if let Some(at) = places.place(key) {
-                    place = Some(at);
-                    owner = Some(Owner::Entry(key));
-                }
-            }
-            Slot::Follow => {}
-        }
-        if matches!(entry, MenuEntry::Submenu { shell: true, .. }) && !items.is_empty() {
-            // The other programs' items in its place, as in the menu.
-            for row in &items {
-                shown.push((Shown::Row(item_row(row)), place));
-            }
-            continue;
-        }
-        if let Some(row) = row_of(&entry, owner.clone()) {
-            shown.push((Shown::Row(row), place));
+    // The pinned commands, in the menu itself and in each of the user's submenus. A menu without
+    // "More options" has none.
+    let mut top: Vec<(Place, ShownRow)> = Vec::new();
+    let mut inside: Vec<Vec<(Place, ShownRow)>> =
+        places.submenus().iter().map(|_| Vec::new()).collect();
+    let has = |(key, _): &&(String, Place)| more.is_some() && !hidden.contains(&key.as_str());
+    for (key, place) in places.pins().iter().filter(has) {
+        let level = match place.inside {
+            Some(ix) => &mut inside[usize::from(ix)],
+            None => &mut top,
+        };
+        level.push((*place, pinned_row(key)));
+    }
+    // Those in the icon row, as the menu has them (`ContextMenu::sync_pin_buttons`).
+    let end = more.and_then(|_| places.place("more_options"));
+    let is_there = |(_, key): &(usize, &str)| more.is_some() && !hidden.contains(key);
+    for (at, key) in places.icon_pins().filter(is_there) {
+        let row = pinned_row(key);
+        if row.submenu {
+            top.extend(end.map(|end| (end, row)));
+        } else {
+            icons.push((at, pin_button(key, row, named)));
         }
     }
+    // The submenus, those with nothing in this menu too.
+    let mut submenus: Vec<(&'static str, Inside)> = Vec::new();
+    for (submenu, added) in places.submenus().iter().zip(inside) {
+        if settings.menu_hidden.iter().any(|key| key == submenu.key) {
+            continue;
+        }
+        let row = (entries.iter_mut()).find(|entry| entry.own_submenu() == Some(submenu.key));
+        let own = if let Some(MenuEntry::Submenu { children, .. }) = row {
+            std::mem::take(children)
+        } else {
+            top.push((submenu.place, submenu_row(submenu)));
+            Vec::new()
+        };
+        submenus.push((
+            submenu.key,
+            inside_of(submenu, own, added, (places, &layout)),
+        ));
+    }
+    top.sort_by_key(|(place, _)| place.at);
+    let below = entries.split_off(more.unwrap_or(entries.len()));
+    let mut shown = level(entries, end, top, places);
+    let mut rows = level(below, None, Vec::new(), places);
+    if settings.expand_more_options && !others.rows.is_empty() {
+        // The other programs' items in the place of "More options", as in the menu.
+        let items = std::mem::take(&mut others.rows);
+        rows.splice(0..1, items.into_iter().map(|row| (row, end)));
+    }
+    shown.append(&mut rows);
     // The line above the icon row is drawn with the icon row, on top.
     while matches!(shown.last(), Some((Shown::Line(_), _))) {
         shown.pop();
     }
-    name_lines(&mut shown, &layout);
-    icons
-        .into_iter()
-        .chain(shown.into_iter().map(|(shown, _)| shown))
-        .collect()
+    name_lines(&mut shown, &layout, None);
+    for (shown, _) in &mut shown {
+        if let Shown::Row(row) = shown
+            && let Some(Owner::Entry(key)) = row.owner
+        {
+            if let Some(at) = submenus.iter().position(|(of, _)| *of == key) {
+                row.inside = Some(submenus.swap_remove(at).1);
+            } else if key == "more_options" {
+                row.inside = Some(std::mem::take(&mut others));
+            }
+        }
+    }
+    let rows = shown.into_iter().map(|(shown, _)| shown);
+    icon_row(icons).into_iter().chain(rows).collect()
 }
 
-/// Each line of `shown`: the last line of `layout` between the rows around it.
-fn name_lines(shown: &mut [(Shown, Option<Place>)], layout: &[Token]) {
+/// The other programs' items of a menu of `kind` as last seen, those pinned or hidden left out.
+fn others_items(kind: MenuKind, pinned: &[String], hidden: &[&str]) -> Inside {
+    let known = crate::menu_rows::known_items(|of| kind.has_items_of(of));
+    let left = |row: &&crate::menu_rows::Row| {
+        !pinned.contains(&row.text) && !hidden.contains(&row.text.as_str())
+    };
+    let rows = known.iter().filter(left);
+    Inside {
+        rows: rows.map(|row| Shown::Row(item_row(row))).collect(),
+        elsewhere: !known.is_empty(),
+    }
+}
+
+/// Takes the icon row out of `entries`: its buttons, each with its place in it.
+fn take_buttons(
+    entries: &mut Vec<MenuEntry>,
+    places: &Plan,
+    named: bool,
+) -> Vec<(usize, ShownButton)> {
+    let mut icons = Vec::new();
+    entries.retain(|entry| {
+        let MenuEntry::Actions(buttons) = entry else {
+            return true;
+        };
+        icons.extend(buttons.iter().filter_map(|item| {
+            let key = command_entry(item.command)?;
+            Some((places.icon_at(key)?, button(item, key, named)))
+        }));
+        false
+    });
+    icons
+}
+
+/// The icon row with `buttons`, each with its place in it; `None` with none.
+fn icon_row(mut buttons: Vec<(usize, ShownButton)>) -> Option<Shown> {
+    buttons.sort_by_key(|(at, _)| *at);
+    let buttons: Vec<ShownButton> = buttons.into_iter().map(|(_, button)| button).collect();
+    (!buttons.is_empty()).then_some(Shown::Icons(buttons))
+}
+
+/// How many buttons the icon row has in the menu that has the most, the way `settings` have them:
+/// one line holds so many (`render::icon_row_holds`).
+pub(crate) fn most_buttons(settings: &Settings) -> usize {
+    let count = |kind| {
+        let mut shown = sample(kind, settings).into_iter();
+        shown.find_map(|place| match place {
+            Shown::Icons(buttons) => Some(buttons.len()),
+            Shown::Row(_) | Shown::Line(_) => None,
+        })
+    };
+    let counts = MenuKind::ALL.into_iter().filter_map(count);
+    counts.max().unwrap_or(0)
+}
+
+/// What `submenu` has in it: its rows `own` with the pinned commands `added` among them.
+fn inside_of(
+    submenu: &Submenu,
+    own: Vec<MenuEntry>,
+    added: Vec<(Place, ShownRow)>,
+    (plan, layout): (&Plan, &[Token]),
+) -> Inside {
+    let mut rows = level(own, None, added, plan);
+    let begin = usize::from(submenu.place.at);
+    name_lines(&mut rows, layout, Some(begin));
+    let mut holds = (layout.iter().skip(begin + 1)).take_while(|token| **token != Token::End);
+    Inside {
+        elsewhere: rows.is_empty() && holds.any(|token| *token != Token::Line),
+        rows: rows.into_iter().map(|(shown, _)| shown).collect(),
+    }
+}
+
+/// The rows `entries` of one level as Settings draws them, with the ones `added`, each at its
+/// place, among them, and the place of each; none for a line. `end`: what is below them.
+fn level(
+    entries: Vec<MenuEntry>,
+    end: Option<Place>,
+    added: Vec<(Place, ShownRow)>,
+    plan: &Plan,
+) -> Vec<(Shown, Option<Place>)> {
+    let at = menu_layout::places(&entries, plan, order_slot);
+    let (added_at, added): (Vec<Place>, Vec<ShownRow>) = added.into_iter().unzip();
+    let mut added: Vec<Option<ShownRow>> = added.into_iter().map(Some).collect();
+    let mut owner: Option<Owner> = None;
+    let mut shown = Vec::with_capacity(entries.len() + added.len());
+    for put in menu_layout::among(&at, end, &added_at) {
+        match put {
+            Put::Own(ix) if at[ix].is_none() => shown.push((Shown::Line(None), None)),
+            Put::Own(ix) => {
+                if let Slot::Entry(key) = order_slot(&entries[ix])
+                    && plan.place(key).is_some()
+                {
+                    owner = Some(Owner::Entry(key));
+                }
+                let row = row_of(&entries[ix], owner.clone());
+                shown.extend(row.map(|row| (Shown::Row(row), at[ix])));
+            }
+            Put::Added(ix) => {
+                let row = added[ix].take();
+                shown.extend(row.map(|row| (Shown::Row(row), Some(added_at[ix]))));
+            }
+            Put::Line => shown.push((Shown::Line(None), None)),
+        }
+    }
+    shown
+}
+
+/// Each line of `shown`: the last line of `layout` between the rows around it, in the submenu that
+/// begins at `level`, or the menu itself.
+fn name_lines(shown: &mut [(Shown, Option<Place>)], layout: &[Token], level: Option<usize>) {
     let mut ix = 0;
     while ix < shown.len() {
         if matches!(shown[ix].0, Shown::Line(_)) {
@@ -263,7 +427,8 @@ fn name_lines(shown: &mut [(Shown, Option<Place>)], layout: &[Token]) {
             if let (Some(above), Some(below)) = (above, below) {
                 let line = (usize::from(above.at) + 1..usize::from(below.at).min(layout.len()))
                     .rev()
-                    .find(|&at| layout[at] == Token::Line);
+                    .filter(|&at| layout[at] == Token::Line)
+                    .find(|&at| menu_layout::submenu_of(layout, at) == level);
                 shown[ix].0 = Shown::Line(line.map(Owner::Line));
             }
         }
@@ -278,15 +443,16 @@ fn row_of(entry: &MenuEntry, owner: Option<Owner>) -> Option<ShownRow> {
             label: item.label.clone(),
             access: item.access,
             glyph: item.glyph,
-            image: None,
+            image: item.icon.as_ref().map(crate::media::MenuIcon::shown),
             shortcut: item.shortcut.filter(|_| item.shortcut != KEYED),
             // The rows that show their command's key, and the buttons that became rows.
-            key_of: (item.shortcut == KEYED || super::build::button_entry(item.command).is_some())
+            key_of: (item.shortcut == KEYED || is_built_button(item.command))
                 .then(|| super::command_id(item.command))
                 .flatten(),
             submenu: false,
             enabled: item.enabled,
             owner,
+            inside: None,
         }),
         MenuEntry::Submenu {
             label,
@@ -304,8 +470,25 @@ fn row_of(entry: &MenuEntry, owner: Option<Owner>) -> Option<ShownRow> {
             submenu: true,
             enabled: *enabled,
             owner,
+            inside: None,
         }),
         MenuEntry::Actions(_) | MenuEntry::Separator => None,
+    }
+}
+
+/// The row of one of the user's submenus.
+fn submenu_row(submenu: &Submenu) -> ShownRow {
+    ShownRow {
+        label: submenu.name.clone().into(),
+        access: None,
+        glyph: None,
+        image: None,
+        shortcut: None,
+        key_of: None,
+        submenu: true,
+        enabled: true,
+        owner: Some(Owner::Entry(submenu.key)),
+        inside: None,
     }
 }
 
@@ -313,16 +496,19 @@ fn row_of(entry: &MenuEntry, owner: Option<Owner>) -> Option<ShownRow> {
 /// with the icon it last had.
 fn pinned_row(key: &str) -> ShownRow {
     let label = key.rsplit(" › ").next().unwrap_or(key).trim().to_owned();
+    // Just pinned, it has the icon it had as an item.
+    let icon = crate::menu_pin_looks::icon(key).or_else(|| crate::menu_rows::icon(key));
     ShownRow {
         label: label.into(),
         access: None,
         glyph: None,
-        image: crate::menu_pin_looks::icon(key),
+        image: icon.map(|icon| icon.shown()),
         shortcut: None,
         key_of: None,
         submenu: super::pin_is_submenu(key),
         enabled: true,
         owner: Some(Owner::Pin(key.to_owned())),
+        inside: None,
     }
 }
 
@@ -332,41 +518,52 @@ fn item_row(row: &crate::menu_rows::Row) -> ShownRow {
         label: row.text.clone().into(),
         access: row.access,
         glyph: None,
-        image: row.icon.clone(),
+        image: row.icon.as_ref().map(crate::media::MenuIcon::shown),
         shortcut: None,
         key_of: None,
         submenu: row.submenu,
         enabled: true,
         owner: Some(Owner::Item(row.text.clone())),
+        inside: None,
     }
 }
 
-fn button(item: &MenuItem) -> ShownButton {
+/// Whether `command` is a button of the icon row as built.
+fn is_built_button(command: MenuCommand) -> bool {
+    command_entry(command).is_some_and(|key| menu_layout::BUTTONS.contains(&key))
+}
+
+/// The icon row's button of the entry `key`.
+fn button(item: &MenuItem, key: &'static str, named: bool) -> ShownButton {
     ShownButton {
         label: item.label.clone(),
         glyph: item.glyph,
-        key: super::build::button_entry(item.command),
+        image: item.icon.as_ref().map(crate::media::MenuIcon::shown),
+        named,
+        owner: Owner::Entry(key),
     }
 }
 
-/// The icon row as built: `new_folder` for a folder's.
-fn buttons(new_folder: bool, rename: bool) -> MenuEntry {
-    use MenuCommand as C;
-    let mut buttons = Vec::with_capacity(5);
-    if new_folder {
-        buttons.push(action(
-            lab("new_folder", t!("menu.new_folder")),
-            C::NewFolderIn,
-            true,
-        ));
+/// The icon row's button of the pinned command `key`, which is `row` otherwise.
+fn pin_button(key: &str, row: ShownRow, named: bool) -> ShownButton {
+    ShownButton {
+        label: row.label,
+        glyph: row.image.is_none().then_some(Icon::OpenWith),
+        image: row.image,
+        named,
+        owner: Owner::Pin(key.to_owned()),
     }
-    buttons.extend([
+}
+
+/// The icon row as built.
+fn buttons(rename: bool) -> MenuEntry {
+    use MenuCommand as C;
+    MenuEntry::Actions(vec![
         action(lab("cut", t!("menu.cut")), C::Cut, true),
         action(lab("copy", t!("menu.copy")), C::Copy, true),
         action(lab("rename", t!("menu.rename")), C::Rename, rename),
         action(lab("delete", t!("menu.delete")), C::Delete, true),
-    ]);
-    MenuEntry::Actions(buttons)
+    ])
 }
 
 /// A submenu of Arke's own, as `key` of the layout, empty: Settings doesn't open it.
@@ -409,7 +606,7 @@ fn extract_rows() -> [MenuEntry; 2] {
 }
 
 /// "Compress" and "Move to new folder", and the rows of a split view.
-fn moving_rows() -> [MenuEntry; 5] {
+fn moving_rows() -> [MenuEntry; 7] {
     use MenuCommand as C;
     [
         item(
@@ -425,14 +622,17 @@ fn moving_rows() -> [MenuEntry; 5] {
         MenuEntry::Separator,
         item(t!("menu.copy_to_other_pane"), KEYED, C::CopyToPeer),
         item(t!("menu.move_to_other_pane"), KEYED, C::MoveToPeer),
+        item(t!("menu.extract_to_other_pane"), None, C::ExtractToPeer),
+        item(t!("menu.compress_to_other_pane"), None, C::CompressToPeer),
     ]
 }
 
 /// The rows every menu of items ends with: the shelf, the paths, File Explorer, Properties, "More
 /// options" and the icon row.
-fn closing_rows(rows: &mut Vec<MenuEntry>, new_folder: bool, rename: bool) {
+fn closing_rows(rows: &mut Vec<MenuEntry>, rename: bool) {
     use MenuCommand as C;
     rows.extend([
+        tags_submenu(Vec::new(), true),
         item(lab("shelf", t!("menu.add_to_shelf")), KEYED, C::AddToShelf),
         item(lab("copy_path", t!("menu.copy_path")), None, C::CopyPath),
         item(
@@ -445,15 +645,11 @@ fn closing_rows(rows: &mut Vec<MenuEntry>, new_folder: bool, rename: bool) {
             None,
             C::RevealInExplorer,
         ),
-        item(
-            lab("props", t!("menu.properties")),
-            Some("Alt+Enter"),
-            C::Properties,
-        ),
+        item(lab("props", t!("menu.properties")), KEYED, C::Properties),
         MenuEntry::Separator,
         more_options(),
         MenuEntry::Separator,
-        buttons(new_folder, rename),
+        buttons(rename),
     ]);
     add_cloud_items(rows, false);
 }
@@ -517,7 +713,7 @@ fn file(search: bool) -> Vec<MenuEntry> {
     }
     rows.push(open_with_submenu(&[]));
     rows.push(item(file_pin_label(false), None, C::TogglePin));
-    closing_rows(&mut rows, false, !search);
+    closing_rows(&mut rows, !search);
     rows
 }
 
@@ -532,6 +728,11 @@ fn folder() -> Vec<MenuEntry> {
             C::OpenInNewTab,
         ),
         MenuEntry::Separator,
+        item(
+            lab("new_folder", t!("menu.new_folder")),
+            None,
+            C::NewFolderIn,
+        ),
         submenu("new", t!("menu.new"), Some(Icon::Plus), "new"),
         item(
             lab("search_folder", t!("menu.search_in_folder")),
@@ -564,7 +765,7 @@ fn folder() -> Vec<MenuEntry> {
             C::GoToLinkTarget,
         ),
     ]);
-    closing_rows(&mut rows, true, true);
+    closing_rows(&mut rows, true);
     rows
 }
 
@@ -600,7 +801,7 @@ fn several() -> Vec<MenuEntry> {
             C::OpenInNewWindow,
         ),
     ]);
-    closing_rows(&mut rows, false, true);
+    closing_rows(&mut rows, true);
     rows
 }
 
@@ -610,6 +811,11 @@ fn background() -> Vec<MenuEntry> {
     vec![
         submenu("new", t!("menu.new"), Some(Icon::Plus), "new"),
         item(lab("paste", t!("menu.paste")), KEYED, C::Paste),
+        item(
+            lab("paste_shortcut", t!("menu.paste_shortcut")),
+            KEYED,
+            C::PasteShortcut,
+        ),
         item(lab("undo", t!("menu.undo")), KEYED, C::Undo),
         MenuEntry::Separator,
         submenu("view", t!("menu.view"), None, "view"),
@@ -629,11 +835,7 @@ fn background() -> Vec<MenuEntry> {
         ),
         MenuEntry::Separator,
         item(pin_label(false), None, C::TogglePin),
-        item(
-            lab("props", t!("menu.properties")),
-            Some("Alt+Enter"),
-            C::Properties,
-        ),
+        item(lab("props", t!("menu.properties")), KEYED, C::Properties),
         MenuEntry::Separator,
         more_options(),
     ]
@@ -661,6 +863,12 @@ fn side() -> Vec<MenuEntry> {
         // groups a place's menu has them: the favorites' rows, then a drive's or a network
         // place's, which the layout this menu starts from must have apart, as built.
         side_row(t!("sidebar.move_to_list"), "move_place"),
+        submenu(
+            "move_group",
+            t!("sidebar.move_to_group"),
+            Some(Icon::Folder),
+            "move_group",
+        ),
         side_row(t!("menu.rename"), "rename_place"),
         side_row(t!("sidebar.hide_place"), "hide_place"),
         MenuEntry::Separator,
@@ -684,11 +892,7 @@ fn side() -> Vec<MenuEntry> {
         ),
         item(t!("menu.paste"), None, C::PasteInto),
         item(lab("copy_path", t!("menu.copy_path")), None, C::CopyPath),
-        item(
-            lab("props", t!("menu.properties")),
-            Some("Alt+Enter"),
-            C::Properties,
-        ),
+        item(lab("props", t!("menu.properties")), KEYED, C::Properties),
         more_options(),
         MenuEntry::Separator,
         side_row(t!("menu.remove_recent"), "remove_recent"),
@@ -704,7 +908,7 @@ fn side_row(label: Cow<'static, str>, key: &'static str) -> MenuEntry {
 #[cfg(test)]
 mod tests {
     use super::{
-        MenuEntry, MenuKind, Owner, Shown, built_layout, hide_entries, order_slot, sample,
+        MenuEntry, MenuKind, Owner, Shown, built_layout, folded, hide_entries, order_slot, sample,
     };
     use crate::menu_layout::{ENTRIES, Plan, Slot, arrange};
     use crate::settings::Settings;
@@ -741,13 +945,14 @@ mod tests {
     #[test]
     fn a_menu_without_some_entries_is_as_built() {
         for kind in MenuKind::ALL {
-            let plan = Plan::of(&built_layout(kind, &[]));
+            let plan = Plan::of(&built_layout(kind, &[], &[]));
             for (ix, first) in ENTRIES.into_iter().enumerate() {
                 for second in ENTRIES.into_iter().skip(ix) {
                     let gone = [first, second];
                     let built = without(kind, gone);
                     let names = labels(&built);
-                    let arranged = arrange(built, &plan, order_slot, || MenuEntry::Separator);
+                    let line = || MenuEntry::Separator;
+                    let arranged = arrange(built, &plan, order_slot, line, folded);
                     assert_eq!(labels(&arranged), names, "{kind:?} without {gone:?}");
                 }
             }
@@ -765,6 +970,34 @@ mod tests {
             .collect()
     }
 
+    /// A black icon of another program's item or pinned command is drawn in the light text's color
+    /// in the dark theme here too, as the menu draws it, and is the same picture every time.
+    #[test]
+    fn a_black_icon_is_light_in_the_dark_theme() {
+        use crate::media::MenuIcon;
+        use crate::menu_pin_looks::{picture, remember};
+        let icon = MenuIcon::new(picture(1, 1, vec![0, 0, 0, 255], 16).unwrap());
+        remember("Share", Some(&icon), false);
+        let row = crate::menu_rows::Row {
+            text: "Share".to_owned(),
+            submenu: false,
+            enabled: true,
+            access: None,
+            icon: Some(icon.clone()),
+            apart: false,
+        };
+        let was = crate::theme::is_dark();
+        for dark in [false, true] {
+            crate::theme::set_dark(dark);
+            for of in [super::item_row(&row), super::pinned_row("Share")] {
+                let image = of.image.expect("its icon");
+                assert_eq!(image.as_bytes(0).unwrap()[0] > 100, dark);
+                assert_eq!(image, icon.shown());
+            }
+        }
+        crate::theme::set_dark(was);
+    }
+
     /// Every entry of the layout is in some kind of menu Settings shows, so each can be placed.
     #[test]
     fn every_entry_can_be_placed() {
@@ -774,10 +1007,77 @@ mod tests {
                 owners(kind, &settings).contains(&Some(Owner::Entry(key)))
                     || sample(kind, &settings).iter().any(|shown| {
                         matches!(shown, Shown::Icons(buttons)
-                            if buttons.iter().any(|b| b.key == Some(key)))
+                            if buttons.iter().any(|b| b.owner == Owner::Entry(key)))
                     })
             });
             assert!(found, "{key}");
+        }
+    }
+
+    /// An entry can be a button of the icon row (#2350) where every menu has it as one row that runs
+    /// at a click and has an icon: `can_be_button` says so of these, and only of them.
+    #[test]
+    fn single_commands_with_an_icon_can_be_buttons() {
+        for key in ENTRIES {
+            let mut fits = true;
+            for kind in MenuKind::ALL {
+                let mut rows = kind.built();
+                super::decorate(&mut rows);
+                let mut found = 0;
+                for row in rows {
+                    let items = match row {
+                        MenuEntry::Actions(items) => items,
+                        MenuEntry::Item(item) => vec![item],
+                        // A submenu, which a click opens.
+                        MenuEntry::Submenu { .. } => {
+                            fits &= order_slot(&row) != Slot::Entry(key);
+                            continue;
+                        }
+                        MenuEntry::Separator => continue,
+                    };
+                    for item in items {
+                        if super::command_entry(item.command) == Some(key) {
+                            found += 1;
+                            fits &= item.glyph.is_some();
+                        }
+                    }
+                }
+                fits &= found <= 1;
+            }
+            assert_eq!(crate::menu_layout::can_be_button(key), fits, "{key}");
+        }
+    }
+
+    /// What is in the icon row isn't a row too, in every kind of menu, those built without an icon
+    /// row too, and what is below keeps its order (#2350).
+    #[test]
+    fn an_entry_in_the_icon_row_is_no_row() {
+        let with = |added: &[&str]| {
+            let layout = added.iter().chain(&crate::menu_layout::DEFAULT);
+            Settings {
+                menu_layout: layout.map(ToString::to_string).collect(),
+                ..Settings::default()
+            }
+        };
+        let settings = Settings {
+            menu_pinned: vec!["Alpha".into()],
+            ..with(&["icon:copy_path", "icon:pin:Alpha"])
+        };
+        for kind in MenuKind::ALL {
+            let mut expected = owners(kind, &with(&[]));
+            expected.retain(|o| *o != Some(Owner::Entry("copy_path")));
+            assert_eq!(owners(kind, &settings), expected, "{kind:?}");
+            let shown = sample(kind, &settings);
+            let Some(Shown::Icons(buttons)) = shown.first() else {
+                panic!("{kind:?} has no icon row");
+            };
+            assert!(buttons.iter().all(|b| !b.named), "{kind:?}");
+            assert_eq!(buttons[0].owner, Owner::Entry("copy_path"), "{kind:?}");
+            let pinned = buttons
+                .iter()
+                .any(|b| b.owner == Owner::Pin("Alpha".into()));
+            let more = expected.contains(&Some(Owner::Entry("more_options")));
+            assert_eq!(pinned, more, "{kind:?}");
         }
     }
 
@@ -819,6 +1119,7 @@ mod tests {
             (MenuKind::Folder, "paste_into", "new_window"),
             (MenuKind::Side, "paste_into", "terminal"),
             (MenuKind::Background, "paste", "new"),
+            (MenuKind::Background, "paste_shortcut", "paste"),
             (MenuKind::Background, "undo", "paste"),
             (MenuKind::Side, "hide_place", "pin"),
             (MenuKind::Side, "forget", "search_network"),
@@ -881,6 +1182,38 @@ mod tests {
         assert_eq!(rows[pin + 1], Some(Owner::Entry("more_options")));
     }
 
+    /// The user's commands are in the menus of what they are for, above the pinned ones, and are
+    /// moved and turned off as any entry.
+    #[test]
+    fn the_users_commands_are_rows() {
+        let command = |id: &str, run: &str| crate::custom_commands::CustomCommand {
+            id: id.into(),
+            name: id.into(),
+            run: run.into(),
+            folders: false,
+            ..Default::default()
+        };
+        let mut settings = Settings {
+            commands: vec![command("1", "x {file}"), command("2", "x {sources}")],
+            menu_pinned: vec!["Alpha".into()],
+            ..Settings::default()
+        };
+        let own = |key: &'static str| Some(Owner::Entry(key));
+        let rows = owners(MenuKind::File, &settings);
+        let at = rows.iter().position(|o| *o == own("cmd:1")).unwrap();
+        assert_eq!(rows[at + 1], own("cmd:2"));
+        assert_eq!(rows[at + 2], Some(Owner::Pin("Alpha".into())));
+        assert!(!owners(MenuKind::Folder, &settings).contains(&own("cmd:2")));
+        // One item only: not in the menu of several.
+        let several = owners(MenuKind::Several, &settings);
+        assert!(!several.contains(&own("cmd:1")) && several.contains(&own("cmd:2")));
+        settings.menu_hidden = vec!["cmd:1".into()];
+        settings.menu_layout = vec!["cmd:2".into(), "open".into()];
+        let rows = owners(MenuKind::File, &settings);
+        assert!(!rows.contains(&own("cmd:1")));
+        assert_eq!(rows[..2], [own("cmd:2"), own("open")]);
+    }
+
     /// A line drawn between two groups is the layout's line between them.
     #[test]
     fn lines_are_the_layouts() {
@@ -891,7 +1224,7 @@ mod tests {
                 .collect(),
             ..Settings::default()
         };
-        let layout = crate::menu_layout::resolve(&settings.menu_layout, &[]);
+        let layout = crate::menu_layout::resolve(&settings.menu_layout, &[], &[]);
         for shown in sample(MenuKind::Folder, &settings) {
             if let Shown::Line(owner) = shown {
                 let Some(Owner::Line(at)) = owner else {

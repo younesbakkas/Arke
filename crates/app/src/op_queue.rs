@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Operation queue: which copies, moves and deletes wait for one another before they start.
 //!
 //! Two large transfers on one physical drive run one after the other instead of at once: they

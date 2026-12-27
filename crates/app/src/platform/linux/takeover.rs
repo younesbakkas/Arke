@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! "Open folders in Arke" on Linux (`platform/takeover.rs` has what shared code needs of it):
 //! Arke is made the app that opens folders in the user's `mimeapps.list`, and, while it runs,
 //! answers for the desktop's file manager on the session bus (`org.freedesktop.FileManager1`),

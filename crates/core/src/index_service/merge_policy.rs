@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! When to fold the recorded changes into a new saved index: three conditions, none a fixed
 //! number of records (#2009).
 //!
@@ -78,6 +82,14 @@ pub(super) const fn burst_limit(index_bytes: usize) -> usize {
     records_due(index_bytes).saturating_mul(2)
 }
 
+/// Whether work that took `took` and ended `since` ago may run again without taking more than its
+/// share of the time ([`WORK_RATIO`]). Merges go by it, and so do rebuilds for many changes at
+/// once ([`super::Shared::burst_limit`]): the changes made during a rebuild arrive at once when it
+/// ends, and on a slow disk that alone would start the next one, over and over.
+pub(super) fn share_ok(since: Duration, took: Duration) -> bool {
+    since >= took.saturating_mul(WORK_RATIO)
+}
+
 /// Whether to merge now, wait, or not at all (see the module docs).
 pub(super) fn merge_call(input: &MergeInput) -> MergeCall {
     let due = records_due(input.index_bytes);
@@ -86,7 +98,7 @@ pub(super) fn merge_call(input: &MergeInput) -> MergeCall {
     }
     let share_ok = input
         .since_last
-        .is_none_or(|since| since >= input.last_took.saturating_mul(WORK_RATIO));
+        .is_none_or(|since| share_ok(since, input.last_took));
     if !share_ok {
         return MergeCall::Wait;
     }

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The desktop's "Open with" dialog, through the XDG desktop portal's `OpenURI.OpenFile` asked to
 //! let the user choose (`ask`): the app chooser GNOME, KDE and the rest give every program, with
 //! every app installed, not only the ones for the file's type. The desktop opens the file with

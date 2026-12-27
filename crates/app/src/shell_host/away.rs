@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The menu host processes while Arke waits in the background and the user is away (#2157).
 //!
 //! Each host keeps the shell extensions it loaded, with their threads and handles, for a first

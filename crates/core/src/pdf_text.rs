@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Text of PDF files for content search (`content:` in the search box, see [`crate::content`]).
 //!
 //! The file is parsed with `lopdf` (pure Rust), then each page's content stream is walked for

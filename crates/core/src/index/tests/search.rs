@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Tests of queries: matching, ranking, the first pass, narrowing and cancelling.
 
 use std::collections::HashSet;
@@ -612,6 +616,47 @@ fn exact_and_similar_searches_split_the_fuzzy_matches() {
     };
     assert_eq!(added(NameMatch::Exact), [r"C:\new\validrive-old.exe"]);
     assert_eq!(added(NameMatch::Similar), [r"C:\new\vxalidrive.zip"]);
+}
+
+/// How many match in all, however few are asked for (#953); not told with a folder's name in the
+/// query, which only the best candidates are held to.
+#[test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn matches_past_the_limit_are_counted() {
+    let fs = FakeFs::new();
+    let mut files: Vec<Entry> = (0..30).map(|i| file(&format!("report{i}.txt"))).collect();
+    files.push(file("notes.txt"));
+    fs.insert_dir(r"C:\", files);
+    let index = Index::build(
+        fs.as_ref(),
+        &[PathBuf::from(r"C:\")],
+        2,
+        &AtomicBool::new(false),
+        &BuildProgress::default(),
+        &|| {},
+        false,
+    );
+    let count = |text: &str| {
+        let query = Query {
+            names: NameMatch::Exact,
+            ..q(text)
+        };
+        let found = index.search(&Search {
+            query: &query,
+            limit: 5,
+            show_hidden: false,
+            threads: 2,
+            within: None,
+            collect_matched: false,
+            cancel: None,
+        });
+        assert!(found.hits.len() <= 5);
+        found.count
+    };
+    assert_eq!(count("report"), Some(30));
+    assert_eq!(count("ext:txt"), Some(31));
+    assert_eq!(count("nothing"), Some(0));
+    assert_eq!(count(r"c\report"), None);
 }
 
 /// Exact names are left out while scanning, not afterwards: many exact matches scoring

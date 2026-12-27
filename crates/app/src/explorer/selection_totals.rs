@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What the selection adds up to: total size, files and folders, modified range and counts by
 //! type, for the pane row, its tooltip and the preview pane's summary.
 //!

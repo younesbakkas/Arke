@@ -970,6 +970,19 @@ impl VisualTestContext {
         self.cx
             .test_window(self.window)
             .set_key_down_repeated(repeated);
+        self.hand_over_text(text);
+    }
+
+    /// Arke: text made by letting go of Alt after keys of the number pad arrives, as Alt+0233
+    /// makes it on Windows. Runs until parked.
+    pub fn simulate_alt_code_text(&mut self, text: &str) {
+        let window = self.cx.test_window(self.window);
+        window.set_text_is_alt_code(true);
+        self.hand_over_text(text);
+        window.set_text_is_alt_code(false);
+    }
+
+    fn hand_over_text(&mut self, text: &str) {
         let window = self.window;
         self.cx
             .update_window(window, |_, window, cx| {

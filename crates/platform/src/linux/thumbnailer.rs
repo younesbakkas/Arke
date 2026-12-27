@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Thumbnails as the freedesktop.org thumbnail specification has every desktop share them: looked
 //! up in the shared cache (`$XDG_CACHE_HOME/thumbnails`), else made by the thumbnailer the desktop
 //! has for the file's type (`thumbnailers/*.thumbnailer` in the XDG data folders: Totem's or

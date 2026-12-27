@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests: a rename from the box onto a name something else has (#2150) asks what File Explorer
 //! asks: a file gets the first free number, a folder is merged into the one with the name. The
 //! fake shell works on the fake file system here (`FakeShell::disk`), so what a merge leaves where

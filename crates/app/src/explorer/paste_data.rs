@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Paste with no files on the clipboard (#675): a picture becomes a `.png` and text a UTF-8
 //! `.txt` in the folder shown, named after the date and time. What is made here is only the
 //! name and the bytes; the file is created like any new file (`ops.rs`).

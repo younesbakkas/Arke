@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests for the Quick Access sync (`quick_access.rs`, #45): the background read, the
 //! favorites it adds to, and the pause between reads.
 

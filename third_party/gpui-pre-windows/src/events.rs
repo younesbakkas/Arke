@@ -1,4 +1,4 @@
-use std::{cell::Cell, rc::Rc, sync::atomic::Ordering};
+use std::{cell::Cell, ops::Range, rc::Rc, sync::atomic::Ordering};
 
 use anyhow::Context as _;
 use gpui_util::ResultExt;
@@ -257,7 +257,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_get_min_max_info_msg(&self, lparam: LPARAM) -> Option<isize> {
-        let min_size = self.state.min_size?;
+        let min_size = self.state.min_size.get()?;
         let scale_factor = self.state.scale_factor.get();
         let boarder_offset = &self.state.border_offset;
 
@@ -558,7 +558,15 @@ impl WindowsWindowInner {
         Some(0)
     }
 
+    /// Arke: a key was let go. When it is Alt, a character that comes next is the one its keys on
+    /// the number pad stand for (`TranslateMessage` posts it as Alt goes up).
+    fn note_key_up(&self, wparam: WPARAM) {
+        let alt = VIRTUAL_KEY(wparam.loword()) == VK_MENU;
+        self.state.text_is_alt_code.set(alt);
+    }
+
     fn handle_syskeyup_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+        self.note_key_up(wparam);
         let input = handle_key_event(wparam, lparam, &self.state, |keystroke, _| {
             PlatformInput::KeyUp(KeyUpEvent { keystroke })
         })?;
@@ -580,6 +588,7 @@ impl WindowsWindowInner {
         self.state.last_key_down_repeated.set(
             VIRTUAL_KEY(wparam.loword()) != VK_PACKET && lparam.0 & (0x1 << 30) != 0,
         );
+        self.state.text_is_alt_code.set(false);
         let Some(input) = handle_key_event(
             wparam,
             lparam,
@@ -607,6 +616,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_keyup_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+        self.note_key_up(wparam);
         let Some(input) = handle_key_event(wparam, lparam, &self.state, |keystroke, _| {
             PlatformInput::KeyUp(KeyUpEvent { keystroke })
         }) else {
@@ -780,6 +790,18 @@ impl WindowsWindowInner {
             return None;
         }
         let touches = &self.state.touches;
+        crate::follow(pointer, info.pointerFlags);
+        // Arke: Windows' drag loop of a drag out to other programs is running (#1621). It follows
+        // the finger by the mouse pointer, which is set here to where the finger is, and has
+        // nothing to do with GPUI's touch: the contact is kept apart from the next ones, and
+        // reported as cancelled with them, as one that ends while GPUI can't take input.
+        if in_modal_drag_loop() {
+            if crate::touch_contact().is_none() {
+                crate::hold_button(false);
+            }
+            crate::wake_drag_loop((info.ptPixelLocation.x, info.ptPixelLocation.y));
+            return touches.missed(pointer, info.pointerFlags).then_some(0);
+        }
         let Some(mut func) = self.state.callbacks.input.take() else {
             return touches.missed(pointer, info.pointerFlags).then_some(0);
         };
@@ -1104,6 +1126,9 @@ impl WindowsWindowInner {
         // says what was set, and a field typed in with no context takes Latin letters only
         // (D#2075). Asked only when the field changes, so frames cost nothing more.
         let field_changed = self.state.ime_field.replace(field) != field;
+        if field_changed && ime_enabled && self.state.ime_enabled.get() {
+            cancel_composition(handle);
+        }
         if ime_enabled == self.state.ime_enabled.get() {
             if ime_enabled && field_changed && ImeContext::get(handle).is_none() {
                 unsafe {
@@ -1148,15 +1173,19 @@ impl WindowsWindowInner {
             // Japanese IME may send this message with lparam = 0, which indicates that
             // there is no composition string.
             self.with_input_handler(|input_handler| {
-                input_handler.replace_text_in_range(None, "");
+                if changes_field("", input_handler.marked_text_range()) {
+                    input_handler.replace_text_in_range(None, "");
+                }
             })?;
             Some(0)
         } else {
             if lparam & GCS_RESULTSTR.0 > 0 {
                 let comp_result = parse_ime_composition_string(ctx, GCS_RESULTSTR)?;
+                let text = String::from_utf16_lossy(&comp_result);
                 self.with_input_handler(|input_handler| {
-                    input_handler
-                        .replace_text_in_range(None, &String::from_utf16_lossy(&comp_result));
+                    if changes_field(&text, input_handler.marked_text_range()) {
+                        input_handler.replace_text_in_range(None, &text);
+                    }
                 })?;
             }
             if lparam & GCS_COMPSTR.0 > 0 {
@@ -1171,12 +1200,11 @@ impl WindowsWindowInner {
                         };
                         pos..pos
                     });
+                let text = String::from_utf16_lossy(&comp_string);
                 self.with_input_handler(|input_handler| {
-                    input_handler.replace_and_mark_text_in_range(
-                        None,
-                        &String::from_utf16_lossy(&comp_string),
-                        caret_pos,
-                    );
+                    if changes_field(&text, input_handler.marked_text_range()) {
+                        input_handler.replace_and_mark_text_in_range(None, &text, caret_pos);
+                    }
                 })?;
             }
             if lparam & (GCS_RESULTSTR.0 | GCS_COMPSTR.0) > 0 {
@@ -2683,6 +2711,31 @@ fn process_key(vkey: VIRTUAL_KEY, scan_code: u16) -> (Option<String>, bool) {
     )
 }
 
+/// Arke: whether an input method's `text` changes a field whose composition is `marked`. With
+/// nothing being composed, empty text (a composition given up that this field never had) would
+/// replace what is selected.
+fn changes_field(text: &str, marked: Option<Range<usize>>) -> bool {
+    !text.is_empty() || marked.is_some()
+}
+
+/// Arke: gives up what the input method is composing in `handle`, if anything: the text belongs
+/// to the field that had the keyboard before. Left alone, the input method would still take the
+/// new field's keys, and put the text there.
+fn cancel_composition(handle: HWND) {
+    // The input context is the thread's: another window's composition stays.
+    if unsafe { GetFocus() } != handle {
+        return;
+    }
+    let Some(ctx) = ImeContext::get(handle) else {
+        return;
+    };
+    if unsafe { ImmGetCompositionStringW(*ctx, GCS_COMPSTR, None, 0) } > 0 {
+        unsafe { ImmNotifyIME(*ctx, NI_COMPOSITIONSTR, CPS_CANCEL, 0) }
+            .ok()
+            .log_err();
+    }
+}
+
 fn parse_ime_composition_string(ctx: HIMC, comp_type: IME_COMPOSITION_STRING) -> Option<Vec<u16>> {
     unsafe {
         let string_len = ImmGetCompositionStringW(ctx, comp_type, None, 0);
@@ -3106,7 +3159,7 @@ fn notify_frame_changed(handle: HWND) {
 #[cfg(test)]
 mod tests {
     use super::{
-        FrameInsets, button_vk, frame_answer, frame_resizes_side, ime_caret_point,
+        FrameInsets, button_vk, changes_field, frame_answer, frame_resizes_side, ime_caret_point,
         ime_physical_rect, in_client_area, is_resize_border, lost_release, mouse_activate_answer,
         paste_keystroke, resize_band_width, resize_border_at, screen_lparam, taken_release,
     };
@@ -3475,6 +3528,14 @@ mod tests {
 
     /// The input method is given physical pixels of the client area: the caret's left edge half
     /// way down for its windows, the character's whole box when it asks where one is (#2140).
+    #[test]
+    fn empty_text_changes_only_a_composition() {
+        assert!(!changes_field("", None));
+        assert!(changes_field("", Some(0..1)));
+        assert!(changes_field("a", None));
+        assert!(changes_field("a", Some(0..1)));
+    }
+
     #[test]
     fn ime_positions_are_physical_pixels() {
         let caret = gpui::Bounds::new(

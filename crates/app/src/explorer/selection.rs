@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The list's selection and cursor: selecting by keyboard and pointer, the view mode, opening
 //! items, and presses, hovers and type-ahead on the rows.
 
@@ -23,18 +27,19 @@ use crate::theme;
 
 /// What letting go of a press on a selected item does to the selection, unless it was dragged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum OnRelease {
+pub(crate) enum OnRelease {
     /// Only the item stays selected (a plain click inside a multi-selection).
     Narrow,
     /// The item leaves the selection (Ctrl+click).
     Unselect,
 }
 
-/// What a left press on item `ix` of `list` does to `selection`, the same in a folder's list
-/// and in search results: Shift selects a range (keeping the rest with Ctrl), Ctrl toggles,
-/// a plain press selects only the item. A press on a selected item keeps the selection, as in
-/// File Explorer, since it may be dragged (copied, with Ctrl): returns what the release does.
-pub(super) fn press_selection(
+/// What a left press on item `ix` of `list` does to `selection`, the same in a folder's list, in
+/// search results and on the Shelf's card: Shift selects a range (keeping the rest with Ctrl),
+/// Ctrl toggles, a plain press selects only the item. A press on a selected item keeps the
+/// selection, as in File Explorer, since it may be dragged (copied, with Ctrl): returns what the
+/// release does.
+pub(crate) fn press_selection(
     selection: &mut Selection,
     list: &[Entry],
     ix: usize,
@@ -150,15 +155,19 @@ impl Explorer {
             self.flow_reveal(ix, strategy);
             return;
         }
-        let row = if self.grid_active() {
+        self.scroll.scroll_to_item(self.row_at(ix), strategy);
+    }
+
+    /// The row of the list, as laid out, that item `ix` is in.
+    pub(super) fn row_at(&self, ix: usize) -> usize {
+        if self.grid_active() {
             // Grouped grid scrolls by slot.
             self.grid_groups()
                 .map_or_else(|| ix / self.measured.grid_cols.max(1), |g| g.slot_of(ix))
         } else {
             // Headers take rows when grouped.
             self.display_row(ix)
-        };
-        self.scroll.scroll_to_item(row, strategy);
+        }
     }
 
     /// The user picked a view mode: show it and remember it for this folder.
@@ -217,10 +226,10 @@ impl Explorer {
     }
 
     pub(super) fn move_left(&mut self, _: &MoveLeft, w: &mut Window, cx: &mut Context<Self>) {
-        // Quick Look seeks a video back and turns a PDF's pages first; otherwise the Details tree
-        // collapses.
+        // Quick Look seeks a video back and, where items are under each other, turns a PDF's pages
+        // first; otherwise the Details tree collapses.
         if self.video_seek_by(-preview::SEEK_STEP, cx)
-            || self.turn_pdf_page(preview::PageTurn::Prev, cx)
+            || (!self.side_by_side() && self.turn_pdf_page(preview::PageTurn::Prev, cx))
         {
             return;
         }
@@ -245,7 +254,7 @@ impl Explorer {
 
     pub(super) fn move_right(&mut self, _: &MoveRight, w: &mut Window, cx: &mut Context<Self>) {
         if self.video_seek_by(preview::SEEK_STEP, cx)
-            || self.turn_pdf_page(preview::PageTurn::Next, cx)
+            || (!self.side_by_side() && self.turn_pdf_page(preview::PageTurn::Next, cx))
         {
             return;
         }
@@ -376,13 +385,14 @@ impl Explorer {
         self.select_index(self.target(self.vertical_step(Step::Next), w), cx);
     }
 
-    /// Up or Down (`step`): in Quick Look over the photo wall, the previous or next item in the
-    /// list, as its hint says. The wall can't be seen behind it, so the picture under in the
-    /// same column would only look like a jump to some other one.
+    /// Up or Down (`step`): in Quick Look over icons or the photo wall, the previous or next item
+    /// in the list, as its hint says. The list can't be seen behind it, so the item under in the
+    /// same column would only look like a jump to some other one (#2774).
     fn vertical_step(&self, step: Step) -> Step {
+        let one_by_one = self.quick_look.open && (self.grid_active() || self.photos_active());
         match step {
-            Step::Prev if self.quick_look.open && self.photos_active() => Step::Left,
-            Step::Next if self.quick_look.open && self.photos_active() => Step::Right,
+            Step::Prev if one_by_one => Step::Left,
+            Step::Next if one_by_one => Step::Right,
             other => other,
         }
     }
@@ -449,8 +459,9 @@ impl Explorer {
     }
 
     /// Items sit side by side, so Left and Right move between them: the icons grid, the photo
-    /// wall and the List view's columns.
-    fn side_by_side(&self) -> bool {
+    /// wall and the List view's columns. They do in Quick Look too, where Page Up and Page Down
+    /// turn a document's pages (#2416).
+    pub(super) fn side_by_side(&self) -> bool {
         self.grid_active() || self.photos_active() || self.flow_active()
     }
     pub(super) fn extend_page_up(
@@ -510,6 +521,7 @@ impl Explorer {
         } else if let Some(view) = self.view() {
             self.reveal_item(ix);
             self.similar.unfocus();
+            self.drop_level_pick();
             self.selection.move_cursor(&view, ix);
             self.cursor = Some(ix);
             self.scroll_to_cursor = None;
@@ -539,6 +551,19 @@ impl Explorer {
     }
 
     pub(super) fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        // Quick Look covers the list: its text is what is meant (#2450). Without any, the key is
+        // the list's as before. The pane's text stays the mouse's, and gives Ctrl+C back.
+        if self.quick_look.open {
+            if self
+                .preview
+                .update(cx, super::preview::PreviewPane::select_all_text)
+            {
+                return;
+            }
+        } else {
+            self.preview
+                .update(cx, |preview, cx| preview.drop_pane_selection(cx));
+        }
         if self.search.mode {
             self.search_select_all();
             cx.notify();
@@ -579,6 +604,9 @@ impl Explorer {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.stick_selected(cx) {
+            return;
+        }
         if self.search.mode {
             self.search_toggle_cursor();
             cx.notify();
@@ -610,7 +638,7 @@ impl Explorer {
         // The keyboard repeating a held key is no new press: nothing runs, and nothing else gets
         // the key either (#1801). Wherever the focus is: the window knows what it is dispatching.
         // Run from a menu or the command list there is no key press, so this is false.
-        if window.key_event_is_held() {
+        if window.key_event_is_held() || self.stick_selected(cx) {
             return;
         }
         self.space_preview(cx);
@@ -622,6 +650,10 @@ impl Explorer {
         {
             return;
         }
+        // The pointer lets go of the tag it carries.
+        if self.stop_sticking(cx) {
+            return;
+        }
         // A video in fullscreen leaves fullscreen first, as players do; Esc again closes Quick Look.
         if self.video_leave_fullscreen(cx) {
             return;
@@ -630,11 +662,14 @@ impl Explorer {
             self.toggle_quick_look(cx);
             return;
         }
-        if !self.query.is_empty() || self.search.mode {
+        if self.query.is_empty() && self.shows_shelf() {
+            self.search_check_all(false);
+        } else if !self.query.is_empty() || self.search.mode {
             self.reset_filter(cx);
             self.resolve_cursor();
         } else {
             self.selection.clear();
+            self.drop_level_pick();
         }
         cx.notify();
     }
@@ -664,7 +699,13 @@ impl Explorer {
                 return;
             }
         }
-        if let Some(ix) = self.current_cursor() {
+        // The folder shown was clicked in its parent's column: there is nothing to open there.
+        let picked = self
+            .level_pick_item()
+            .filter(|(path, _)| self.current_path() != Some(path.as_path()));
+        if let Some(target) = picked {
+            self.open_targets(&[target], cx);
+        } else if let Some(ix) = self.current_cursor() {
             self.open_index(ix, cx);
         }
     }
@@ -682,9 +723,7 @@ impl Explorer {
         if Self::open_folders_in_tabs(&targets, cx) {
             return;
         }
-        if let Some(ix) = self.current_cursor()
-            && let Some((path, true)) = self.path_at(ix)
-        {
+        if let Some((path, true)) = self.command_item() {
             cx.emit(ExplorerEvent::OpenInNewTab {
                 path,
                 activate: true,
@@ -721,11 +760,18 @@ impl Explorer {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.current_cursor().and_then(|ix| self.path_at(ix)) {
+        match self.command_item() {
             Some((path, true)) => cx.emit(ExplorerEvent::OpenInSplit { path }),
             Some((path, false)) => self.open_archives_in(&[path], EnterIn::Split),
             None => {}
         }
+    }
+
+    /// The one item a command for a single item is for, and whether it is a folder: the one
+    /// pressed in the columns before the current one, else the one under the cursor.
+    fn command_item(&self) -> Option<(PathBuf, bool)> {
+        self.level_pick_item()
+            .or_else(|| self.path_at(self.current_cursor()?))
     }
 
     /// Alt+Enter: the Properties window for the selection (the folder itself when nothing is
@@ -932,13 +978,17 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.stick_press(ix, is_double_click(event.click_count), window, cx) {
+            self.press.row = true;
+            return;
+        }
         let list_was_focused = self.list_focus.is_focused(window);
         let on_name = self.press.name.take() == Some(ix);
         let on_location = self.take_location_press(ix);
         // On the row's blank space, not its icon or a text: dragged, it draws a marquee, as in
         // File Explorer (#917). Decided before this press changes the selection, which a marquee
         // with Ctrl keeps.
-        let marquee_base = self.blank_press_base(ix, on_name, event, window);
+        let marquee_base = self.blank_press_base(ix, on_name, event, window, cx);
         self.press.after_marquee = false;
         window.focus(&self.list_focus, cx);
         self.press.row = true;
@@ -956,14 +1006,12 @@ impl Explorer {
             && event.click_count == 1
             && !event.first_mouse
             && !(m.control || m.shift || m.alt || m.platform)
-            && !self.search.mode
             && self.renaming.is_none()
             && !crate::prefs::single_click()
-            && self.selection.len() == 1
-            && let Some(entry) = self.view().and_then(|v| v.get(ix).cloned())
-            && self.selection.contains(&entry.name)
+            && let Some(name) = self.hover_key(ix)
+            && self.is_only_selected(&name)
         {
-            self.press.rename = Some(entry.name);
+            self.press.rename = Some(name);
         }
         if self.search.mode {
             self.search_press(ix, m, event.click_count);
@@ -1022,12 +1070,7 @@ impl Explorer {
         let Some(name) = self.press.rename.take() else {
             return;
         };
-        if event.click_count() != 1
-            || self
-                .view()
-                .and_then(|v| v.get(ix).map(|e| Arc::clone(&e.name)))
-                .is_none_or(|n| n != name)
-        {
+        if event.click_count() != 1 || self.hover_key(ix).is_none_or(|n| n != name) {
             return;
         }
         let wait = crate::platform::sys::double_click_time();
@@ -1035,17 +1078,28 @@ impl Explorer {
             cx.background_executor().timer(wait).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.press.rename_wait = None;
-                // Search results can't be renamed; a search may have started meanwhile.
                 if this.renaming.is_none()
-                    && !this.search.mode
                     && this.list_focus.is_focused(window)
-                    && this.selection.len() == 1
-                    && this.selection.contains(&name)
+                    && this.is_only_selected(&name)
                 {
                     this.start_rename(name, window, cx);
                 }
             });
         }));
+    }
+
+    /// Whether the item `name` (as [`Self::hover_key`] has it), and nothing else, is selected: by
+    /// the user, not because the results' first hit counts as selected.
+    fn is_only_selected(&self, name: &str) -> bool {
+        let selection = if self.search.mode {
+            if !self.search_pick.picked {
+                return false;
+            }
+            &self.search_pick.selection
+        } else {
+            &self.selection
+        };
+        selection.len() == 1 && selection.contains(name)
     }
 
     /// Single-click mode (point to select, as in File Explorer): the pointer moved over item `ix`.
@@ -1322,6 +1376,15 @@ impl Explorer {
             cx.stop_propagation();
             return;
         }
+        // With Quick Look on another key, Space selects the item the keyboard is on, or the first
+        // one, as in File Explorer (#2327).
+        if text == " " && !self.typeahead.is_typing(Instant::now()) {
+            if !event.is_held && !self.stick_selected(cx) {
+                self.select_index(self.current_cursor().unwrap_or(0), cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         // Taken here, the key is stopped, so Windows doesn't also make it a character for the
         // list's input method handler (`list_ime.rs`): a letter counts once.
         if self.type_ahead(text, event.is_held, cx) {
@@ -1330,12 +1393,13 @@ impl Explorer {
     }
 
     /// Type-to-select with `text`, typed or committed by an input method (`list_ime.rs`). When no
-    /// name matches, the system's default sound says so, as in File Explorer (#1693); not for the
-    /// repeats of a key `held` down. False when the list takes no type-ahead now: Space outside a
-    /// name being typed, searching or filtering (the keys go to the search box), nothing listed.
-    pub(super) fn type_ahead(&mut self, text: &str, held: bool, cx: &mut Context<Self>) -> bool {
-        // Space starts no type-ahead: it is the Quick Look command's key (`space_preview_action`),
-        // and with that key cleared it does nothing. Inside a name being typed it is a letter.
+    /// name matches, the system's default sound says so, as in File Explorer (#1693), unless
+    /// `quiet` (the repeats of a held key). False when the list takes no type-ahead now: Space
+    /// outside a name being typed, searching or filtering (the keys go to the search box), nothing
+    /// listed.
+    pub(super) fn type_ahead(&mut self, text: &str, quiet: bool, cx: &mut Context<Self>) -> bool {
+        // Space starts no type-ahead: it is the Quick Look command's key (`space_preview_action`)
+        // or selects (`on_list_key_down`). Inside a name being typed it is a letter.
         if text == " " && !self.typeahead.is_typing(Instant::now()) {
             return false;
         }
@@ -1351,7 +1415,7 @@ impl Explorer {
             .input(text, Instant::now(), &list, self.cursor);
         if let Some(ix) = found {
             self.select_index(ix, cx);
-        } else if !held {
+        } else if !quiet {
             self.services.shell.beep();
         }
         true

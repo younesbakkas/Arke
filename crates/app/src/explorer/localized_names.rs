@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The localized names of the folders listed (#370), read in the background once a listing is
 //! complete: only folders Windows would read a `desktop.ini` for (`localized::may_have_name`),
 //! so most folders cost nothing and the list never waits. The names go onto the listing's

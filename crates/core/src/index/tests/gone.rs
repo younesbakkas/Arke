@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Tests of what changes in an installed index without a new one: items taken out, folders left
 //! out or gone into again as the exclusions change, and a merge baking that in.
 

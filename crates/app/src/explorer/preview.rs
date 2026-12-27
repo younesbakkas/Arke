@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Preview: the side preview pane and Quick Look on Space (like macOS).
 //!
 //! Both show the item under the cursor.
@@ -77,10 +81,10 @@ mod video;
 mod zoom;
 use crate::splitter::{DragEnd, Splitter};
 use crate::theme;
-// The Length column reads lengths the way the preview's details do (`explorer/length.rs`).
+// The Length and Bitrate columns read the way the preview's details do (`explorer/reads.rs`).
 pub(super) use load::media_details_of;
 pub(super) use pane::preview_frame;
-pub(crate) use pane::{PreviewEvent, PreviewIcon, PreviewPane, PreviewProps};
+pub(crate) use pane::{PreviewEvent, PreviewIcon, PreviewPane, PreviewProps, program_rows};
 pub(crate) use pdf_pane::RenderedPage;
 pub(super) use select::{TextSelect, select_runs, text_piece};
 use text::TextHead;
@@ -486,6 +490,7 @@ impl Explorer {
             hidden_rules: self.display.hidden_rules,
             sort: self.sort,
             position: (self.current_cursor(), self.list_len()),
+            side_by_side: self.side_by_side(),
             icon: PreviewIcon::default(),
         }
     }
@@ -690,6 +695,10 @@ impl Explorer {
                 generation,
                 details,
             } => p.handle_preview_media(generation, details, cx),
+            AppEvent::PreviewProgram {
+                generation,
+                program,
+            } => p.handle_preview_program(generation, program, cx),
             AppEvent::PreviewImages { generation, images } => {
                 p.handle_preview_images(generation, images, cx);
             }
@@ -1105,7 +1114,7 @@ impl Explorer {
         if self.selection.len() > 1 && !self.search.mode {
             return Some(tn!("preview.selected", self.selection.len()).into_owned());
         }
-        self.preview.read(cx).a11y_description()
+        self.preview.read(cx).a11y_description(cx)
     }
 
     pub(super) fn render_preview_pane(&self) -> Option<AnyElement> {

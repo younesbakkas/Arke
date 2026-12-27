@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Changing a zip (`change_zip`, #515, #1490): what is asked for and nothing else, with every other
 //! entry the same bytes as before, and the original as it was whenever something goes wrong.
 //!
@@ -726,8 +730,8 @@ fn files_are_added_under_the_same_protection() {
         modified: None,
     }];
     for lock in [
-        Lock::ZipCrypto("secret"),
-        Lock::Aes(zip::AesMode::Aes256, "secret"),
+        Lock::ZipCrypto(b"secret".to_vec()),
+        Lock::Aes(zip::AesMode::Aes256, b"secret".to_vec()),
     ] {
         let mut adding = Adding::new(0, &compress);
         adding.lock = Some(lock);

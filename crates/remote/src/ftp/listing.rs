@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What an FTP server lists, read into [`Item`]s: MLSD's facts, and the two layouts of LIST that
 //! servers use (Unix's `ls -l` and the DOS-style one). A line that makes no sense is skipped, never
 //! an error: a folder with one odd line still lists.
@@ -89,6 +93,21 @@ fn unix_seconds(time: SystemTime) -> i64 {
         Ok(after) => whole(after),
         Err(before) => -whole(before.duration()),
     }
+}
+
+/// `time` as `MFMT` takes it, `YYYYMMDDHHMMSS` in UTC; `None` for a year that isn't four digits.
+pub(super) fn fact_time(time: SystemTime) -> Option<String> {
+    let seconds = unix_seconds(time);
+    let (year, month, day) = arke_core::time::civil_from_days(seconds.div_euclid(86_400));
+    let of_day = seconds.rem_euclid(86_400);
+    (1..=9999).contains(&year).then(|| {
+        format!(
+            "{year:04}{month:02}{day:02}{:02}{:02}{:02}",
+            of_day / 3600,
+            of_day / 60 % 60,
+            of_day % 60
+        )
+    })
 }
 
 /// Whether a listed time has hours and minutes: an old file's line gives only its day, which reads

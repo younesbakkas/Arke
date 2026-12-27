@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests for renaming mapped network drives and network places (`place_names.rs`,
 //! `workspace/place_rename.rs`): the menu entry, the box in the sidebar and on Home, F2, and the
 //! name showing wherever the drive's name does.
@@ -512,6 +516,31 @@ fn the_collapsed_sidebar_lists_the_distributions_and_phones(cx: &mut TestAppCont
     assert!(cx.debug_bounds("rail GFY-AL00").is_some());
     // The drives are still there.
     assert!(cx.debug_bounds("rail Local Disk (C:)").is_some());
+}
+
+/// The collapsed sidebar shows a drive as its letter, and a network place that has none as its
+/// icon, not as its whole path (#2548).
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "Windows drive letters")]
+fn the_collapsed_sidebar_shows_a_place_without_a_letter_as_its_icon(cx: &mut TestAppContext) {
+    let (_ws, cx) = window_with(
+        cx,
+        vec![Place {
+            label: "Files".into(),
+            path: PathBuf::from(r"\\cloud.example@SSL\DavWWWRoot"),
+            kind: PlaceKind::Drive {
+                remote: true,
+                space: None,
+            },
+        }],
+    );
+    change(cx, |st| st.sidebar_collapsed = true);
+    refresh(cx);
+    assert!(cx.debug_bounds("rail-drive-icon Files None").is_some());
+    assert!(
+        cx.debug_bounds("rail-drive-icon Local Disk (C:) Some('C')")
+            .is_some()
+    );
 }
 
 /// What the submenu of a place's menu shows once Windows' menu is in, waiting for it.

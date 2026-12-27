@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Remote locations (SFTP, WebDAV, FTP, phones and other portable devices over MTP) as paths.
 //!
 //! A remote folder travels through Arke as an ordinary `PathBuf` holding its URL, like
@@ -105,6 +109,12 @@ pub struct RemoteUrl {
 /// [`crate::site::off_disk`].
 pub fn is_remote(path: &Path) -> bool {
     path.to_str().is_some_and(|s| split_scheme(s).is_some())
+}
+
+/// Whether `text` starts as an address but names no server or device (`mtp://`, `https://`): there
+/// is nothing to open or list there, and it is no name in a folder either.
+pub fn names_no_target(text: &str) -> bool {
+    split_scheme(text).is_some() && RemoteUrl::parse(text, false).is_none()
 }
 
 /// `text` as an `http(s)://` address a browser could open, where it says nothing of being a WebDAV

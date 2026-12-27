@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Another project's translations, read from `.resw` files in a folder on this disk.
 //!
 //! Files (files-community/Files, MIT) keeps its texts as `Strings/<language>/Resources.resw`.

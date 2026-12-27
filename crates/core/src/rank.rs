@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Final ordering of whole-PC search results: match quality first, then what the user uses.
 //!
 //! The index picks its top hits by fuzzy score (`crate::index`). This pass reorders those hits

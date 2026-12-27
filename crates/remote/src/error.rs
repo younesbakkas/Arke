@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Remote failures and how they look to the user.
 
 use std::io;
@@ -52,6 +56,10 @@ pub enum RemoteError {
     /// The server's key is not the one seen before: possibly an attack.
     #[error("{}", t!("remote.host_changed", host = .0.host))]
     HostKeyChanged(HostKey),
+    /// The server proves its key with SHA-1 only (`ssh-rsa`), which can be forged; the user hasn't
+    /// allowed that for the location (#2465).
+    #[error("{}", t!("remote.old_host_key"))]
+    OldHostKey,
     /// Credentials would go out unencrypted (Basic auth over plain HTTP, FTP).
     #[error("{}", t!("remote.insecure"))]
     Insecure,
@@ -132,9 +140,10 @@ impl RemoteError {
             | Self::LoginFailed
             | Self::HostKeyUnknown(_)
             | Self::HostKeyChanged(_)
-            // The sign-in dialog is where the user can allow plain http for the location, and
-            // being sent on to another server.
+            // The sign-in dialog is where the user can allow plain http or an old signature for
+            // the location, and being sent on to another server.
             | Self::Insecure
+            | Self::OldHostKey
             | Self::Elsewhere(_)
             | Self::BadKey(_) => FailKind::NeedsLogin,
             _ => FailKind::Other,

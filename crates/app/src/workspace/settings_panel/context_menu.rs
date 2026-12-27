@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Settings › Context menu: the menus' "More options" and "Copy path", the way to the page that
 //! arranges the menus (`menu_editor.rs`), and the extra "Open with" programs (`menuprefs.rs`
 //! draws them). The page's own state is the box a program's path is typed into.

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! A JPEG XL picture's size (#1661), from the first bytes of its codestream, in a bare `.jxl`
 //! stream or inside the container that wraps it. Nothing is decoded: the codestream starts with
 //! a header of a few bits, which holds the size and the orientation the picture is shown at.

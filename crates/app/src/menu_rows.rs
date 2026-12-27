@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What other programs' items in the context menu were the last time, for each kind of item
 //! right-clicked (`.zip`, a folder, a folder's empty space): the next menu of that kind is drawn
 //! with them as it opens, and the real ones take their places as they are read
@@ -16,17 +20,18 @@
 //! later, on a thread of its own; nothing here waits for the disk.
 
 use std::collections::HashSet;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use gpui::RenderImage;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
+use crate::media::MenuIcon;
 use crate::menu_pin_looks::{picture, pixels, same};
 use crate::shell::Access;
-use crate::shell::menu_handler::is_plain_kind;
+use crate::shell::menu_handler::{BARE_KIND, is_plain_kind};
 
 /// Most kinds of items kept.
 const KINDS: usize = 24;
@@ -57,7 +62,7 @@ pub(crate) struct Row {
     pub(crate) submenu: bool,
     pub(crate) enabled: bool,
     pub(crate) access: Option<Access>,
-    pub(crate) icon: Option<Arc<RenderImage>>,
+    pub(crate) icon: Option<MenuIcon>,
     /// It was read on its own beside the Windows menu, which leaves it out (#809): it may come
     /// after that one is in.
     pub(crate) apart: bool,
@@ -233,6 +238,75 @@ pub(crate) fn recall(kind: &str) -> Option<Layout> {
         .map(|(_, layout)| layout.clone())
 }
 
+/// Whether anything is known of the menus of `kind`.
+#[cfg(any(windows, test))]
+pub(crate) fn knows(kind: &str) -> bool {
+    MEMORY.lock().kinds.iter().any(|(known, _)| known == kind)
+}
+
+/// What the menu of a file of `kind`, of which nothing is known, most likely has (#2394): the
+/// items every file's menu has. Those are the ones of a file without a type, or, while that menu
+/// isn't known, the ones all the types known have, of which it takes two to tell. `None` for what
+/// isn't one file.
+pub(crate) fn guess(kind: &str) -> Option<Layout> {
+    if !is_file(kind) {
+        return None;
+    }
+    if let Some(any) = recall(BARE_KIND) {
+        return Some(any);
+    }
+    let memory = MEMORY.lock();
+    let mut files = (memory.kinds.iter())
+        .filter(|(known, _)| is_file(known))
+        .map(|(_, layout)| layout);
+    let first = files.next()?;
+    let others: Vec<HashSet<u64>> = files
+        .map(|layout| layout.rows().map(|(_, row)| row.number()).collect())
+        .collect();
+    let in_all = |place: &&Place| match place {
+        Place::Row(row) => others.iter().all(|rows| rows.contains(&row.number())),
+        Place::Line => true,
+    };
+    let mut common = Layout {
+        places: first.places.iter().filter(in_all).cloned().collect(),
+        unsure: Vec::new(),
+    };
+    let enough = !others.is_empty();
+    drop(memory);
+    common.tidy();
+    (enough && !common.places.is_empty()).then_some(common)
+}
+
+/// Whether `kind` is that of one file, with nothing else to it.
+fn is_file(kind: &str) -> bool {
+    kind == BARE_KIND || (kind.starts_with('.') && !kind.contains('|'))
+}
+
+/// The menu of an item of `kind` nobody right-clicked had the `places`: known from now on, unless
+/// something already is. It goes after the kinds that were right-clicked, and only where there is
+/// room.
+#[cfg(any(windows, test))]
+pub(crate) fn learn(kind: &str, places: Vec<Place>) {
+    let mut layout = Layout::after(None, places, true);
+    let mut memory = MEMORY.lock();
+    let known = memory.kinds.iter().any(|(known, _)| known == kind);
+    if known || layout.places.is_empty() || memory.kinds.len() >= KINDS {
+        return;
+    }
+    memory.share_icons(&mut layout);
+    memory.kinds.push((kind.to_owned(), layout));
+    if memory.bytes() > PICTURES {
+        memory.kinds.pop();
+        return;
+    }
+    memory.unsaved = true;
+    let save = memory.keep == Some(true);
+    drop(memory);
+    if save {
+        save_soon();
+    }
+}
+
 /// The items known of the kinds `of` picks, each once, the kinds used last first: what Settings
 /// shows of the other programs' items, to be placed among Arke's own (#1431).
 pub(crate) fn known_items(of: impl Fn(&str) -> bool) -> Vec<Row> {
@@ -254,7 +328,7 @@ pub(crate) fn known_items(of: impl Fn(&str) -> bool) -> Vec<Row> {
 }
 
 /// The icon the item known by `text` had in the last menu with it.
-pub(crate) fn icon(text: &str) -> Option<Arc<RenderImage>> {
+pub(crate) fn icon(text: &str) -> Option<MenuIcon> {
     let memory = MEMORY.lock();
     let found = memory
         .kinds
@@ -262,6 +336,18 @@ pub(crate) fn icon(text: &str) -> Option<Arc<RenderImage>> {
         .flat_map(|(_, layout)| layout.rows())
         .filter(|(_, row)| row.text == text)
         .find_map(|(_, row)| row.icon.clone());
+    drop(memory);
+    found
+}
+
+/// Whether the item known by `text` was a submenu in a menu with it.
+pub(crate) fn is_submenu(text: &str) -> bool {
+    let memory = MEMORY.lock();
+    let found = memory
+        .kinds
+        .iter()
+        .flat_map(|(_, layout)| layout.rows())
+        .any(|(_, row)| row.submenu && row.text == text);
     drop(memory);
     found
 }
@@ -292,7 +378,7 @@ impl Memory {
         }
     }
 
-    fn icons(&self) -> impl Iterator<Item = &Arc<RenderImage>> {
+    fn icons(&self) -> impl Iterator<Item = &MenuIcon> {
         let rows = self.kinds.iter().flat_map(|(_, layout)| layout.rows());
         rows.filter_map(|(_, row)| row.icon.as_ref())
     }
@@ -307,10 +393,11 @@ impl Memory {
             else {
                 continue;
             };
-            let have = self.icons().find(|have| Arc::ptr_eq(have, icon));
-            let have = have.or_else(|| self.icons().find(|have| same(have, icon)));
+            let new = icon.original();
+            let have = (self.icons()).find(|have| Arc::ptr_eq(have.original(), new));
+            let have = have.or_else(|| self.icons().find(|have| same(have.original(), new)));
             if let Some(have) = have {
-                *icon = Arc::clone(have);
+                *icon = have.clone();
             }
         }
     }
@@ -318,6 +405,7 @@ impl Memory {
     fn bytes(&self) -> usize {
         let mut seen = HashSet::new();
         self.icons()
+            .map(MenuIcon::original)
             .filter(|icon| seen.insert(Arc::as_ptr(icon)))
             .map(|icon| icon.as_bytes(0).map_or(0, <[u8]>::len))
             .sum()
@@ -336,11 +424,16 @@ pub(crate) fn keep(keep: bool) {
     }
 }
 
-/// Reads what was written down, for the kinds not known yet. Background thread, at startup.
+/// Reads what was written down, for the kinds not known yet, once; it has been when this returns.
+/// Background thread, at startup.
 pub(crate) fn load() {
-    if cfg!(test) {
-        return;
+    static READ: Once = Once::new();
+    if !cfg!(test) {
+        READ.call_once(read_saved);
     }
+}
+
+fn read_saved() {
     let Some(text) = crate::paths::menu_rows_file().and_then(|f| std::fs::read(f).ok()) else {
         return;
     };
@@ -437,15 +530,16 @@ fn to_text(kinds: &[(String, Layout)]) -> serde_json::Result<String> {
     let kinds: Vec<&(String, Layout)> = kinds.iter().filter(|(kind, _)| is_plain(kind)).collect();
     let mut icons: Vec<&Arc<RenderImage>> = Vec::new();
     for (_, row) in kinds.iter().flat_map(|(_, layout)| layout.rows()) {
-        if let Some(icon) = &row.icon
+        if let Some(icon) = row.icon.as_ref().map(MenuIcon::original)
             && pixels(icon, ICON_SIDE).is_some()
             && !icons.iter().any(|have| Arc::ptr_eq(have, icon))
         {
             icons.push(icon);
         }
     }
-    let number_of = |icon: &Arc<RenderImage>| -> Option<usize> {
-        icons.iter().position(|have| Arc::ptr_eq(have, icon))
+    let number_of = |icon: &MenuIcon| -> Option<usize> {
+        let of = |have: &&Arc<RenderImage>| Arc::ptr_eq(have, icon.original());
+        icons.iter().position(of)
     };
     let mut kinds: Vec<SavedKind> = kinds
         .iter()
@@ -492,14 +586,12 @@ fn from_text(text: &[u8]) -> Option<Vec<(String, Layout)>> {
         .map(|(w, h, hex)| {
             let bytes = arke_core::format::from_hex(&hex)?;
             let whole = bytes.len() == usize::from(w) * usize::from(h) * 4;
-            picture(w, h, bytes, ICON_SIDE).filter(|_| whole)
+            let picture = picture(w, h, bytes, ICON_SIDE).filter(|_| whole)?;
+            Some(MenuIcon::new(picture))
         })
         .collect::<Option<Vec<_>>>()?;
     let row = |row: SavedRow| Row {
-        access: row.access.filter(|access| {
-            let in_text = |at: usize| at < row.text.len() && row.text.is_char_boundary(at);
-            access.at.is_none_or(in_text)
-        }),
+        access: row.access.filter(|access| access.fits(&row.text)),
         icon: row.icon.and_then(|ix| icons.get(ix).cloned()),
         text: row.text,
         submenu: row.submenu,
@@ -566,8 +658,8 @@ mod tests {
             .collect()
     }
 
-    fn icon(fill: u8) -> Arc<RenderImage> {
-        picture(2, 2, vec![fill; 16], ICON_SIDE).unwrap()
+    fn icon(fill: u8) -> MenuIcon {
+        MenuIcon::new(picture(2, 2, vec![fill; 16], ICON_SIDE).unwrap())
     }
 
     /// The next menu opens with what this one had, in its order; what didn't come back isn't in
@@ -615,6 +707,34 @@ mod tests {
         assert_eq!(texts(&not_yet), ["A", "-", "P"]);
         let missing = Layout::after(Some(&first), vec![row("A")], true);
         assert_eq!(texts(&missing), ["A"]);
+    }
+
+    /// #2394: the menu of a type of file never right-clicked is guessed: what a file without a type
+    /// has, or while that isn't known, what the menus of all the types known have. A single one
+    /// known tells nothing, and neither does a folder's or a menu of several files.
+    #[test]
+    fn the_menu_of_a_new_type_is_guessed() {
+        let seen = |kind: &str, items: &[&str]| {
+            let places = items.iter().map(|text| row(text)).collect();
+            remember(kind, None, places, true);
+        };
+        let guessed = |kind: &str| guess(kind).map(|g| texts(&g).join(" "));
+        seen("Directory", &["Scan", "Git"]);
+        seen(".zip|several", &["Extract"]);
+        seen(".zip", &["Extract", "Scan", "Send"]);
+        assert_eq!(guessed(".txt"), None);
+        seen(".jpg", &["Scan", "Rotate", "Send"]);
+        assert_eq!(guessed(".txt").as_deref(), Some("Scan Send"));
+        assert_eq!(guessed(".txt|several"), None);
+        assert_eq!(guessed("Drive"), None);
+
+        learn("*", vec![row("Scan"), row("Hash")]);
+        assert_eq!(guessed(".txt").as_deref(), Some("Scan Hash"));
+        // What was read of an item nobody clicked never takes the place of what was.
+        learn(".zip", vec![row("Other")]);
+        assert_eq!(texts(&recall(".zip").unwrap())[0], "Extract");
+        assert!(knows("*") && !knows(".txt"));
+        assert_eq!(known_items(|kind| kind == "*").len(), 2);
     }
 
     /// Only so many kinds are kept, the latest, and the same icon once.
@@ -683,7 +803,8 @@ mod tests {
         };
         assert!(row.submenu && !row.enabled && row.apart);
         assert_eq!(row.access.map(|a| (a.key, a.at)), Some(('s', Some(0))));
-        assert!(same(row.icon.as_ref().unwrap(), &icon(9)));
+        let written = row.icon.as_ref().unwrap();
+        assert!(same(written.original(), icon(9).original()));
     }
 
     /// A damaged file or one of another format is ignored; what is odd in one is left out.

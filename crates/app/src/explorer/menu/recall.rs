@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Other programs' items, drawn before they are read.
 //!
 //! Reading them takes from a few hundredths of a second to seconds. Until then the menu has the
@@ -12,6 +16,10 @@
 //! - one that is new comes after all the others, below a line, and has its own place among them in
 //!   the next menu.
 //!
+//! A type of file that was never right-clicked opens with the items every file's menu has
+//! (`menu_rows::guess`, #2394). Which of them it has is only known now, so there the rows of what
+//! isn't there go.
+//!
 //! What follows the items in the main menu moves down for new ones, and a menu that no longer fits
 //! is placed again. So for a moment ([`STILL_FOR`]) a click on a row that just came or moved does
 //! nothing: it was meant for what was there before.
@@ -21,12 +29,11 @@
 //! there again.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rust_i18n::t;
 
-use super::windows_menu::{entry_pin, find_pinned, shell_rows_mut};
+use super::windows_menu::{entry_pin, find_pinned_as, no_others, shell_rows_mut};
 use super::{ContextMenu, MenuCommand, MenuEntry, MenuItem, placeholder, text_row};
 use crate::media::MenuIcon;
 use crate::menu_names;
@@ -59,6 +66,9 @@ pub(super) struct Recall {
     names: Vec<String>,
     /// What was known as the menu was made.
     before: Option<Layout>,
+    /// Nothing was known of this kind: `before` is what every file's menu has
+    /// ([`menu_rows::guess`]), so the rows of what isn't there go instead of staying greyed.
+    guessed: bool,
     /// The places it opened with (`before`'s), which are the first rows of the other programs'
     /// items for as long as the menu is open. None when nothing was known.
     slots: Vec<Slot>,
@@ -85,6 +95,28 @@ pub(super) struct Moved {
 }
 
 impl Recall {
+    /// What a menu of `item`, of `kind`, with the items `read` teaches the next one of that kind.
+    #[cfg(any(windows, test))]
+    pub(super) fn places_in(
+        kind: &str,
+        item: &std::path::Path,
+        read: Vec<MenuEntry>,
+    ) -> Vec<Place> {
+        let mut recall = Self {
+            kind: kind.to_owned(),
+            names: menu_names::of_items([item]),
+            before: None,
+            guessed: false,
+            slots: Vec::new(),
+            picked: None,
+            read: Vec::new(),
+            whole: true,
+            all_in: true,
+        };
+        recall.settle(&mut Vec::new(), read);
+        recall.read
+    }
+
     /// What `entry` is known by in the next menu: its text without names of files, and whether it
     /// is a submenu. `None` for what is no item of a program (a line, "No other options").
     fn name_of(&self, entry: &MenuEntry) -> Option<(String, bool)> {
@@ -140,7 +172,7 @@ impl Recall {
                 submenu,
                 enabled,
                 access: access.filter(|access| as_is || access.at.is_none()),
-                icon: icon.as_ref().map(|icon| Arc::clone(icon.original())),
+                icon: icon.clone(),
                 apart,
             })
         })
@@ -287,9 +319,67 @@ impl Recall {
     fn remember(&self) {
         if self.whole {
             let read = self.read.clone();
-            menu_rows::remember(&self.kind, self.before.as_ref(), read, self.all_in);
+            // What was only guessed isn't missing when it isn't there.
+            let before = self.before.as_ref().filter(|_| !self.guessed);
+            menu_rows::remember(&self.kind, before, read, self.all_in);
         }
     }
+
+    /// The items were guessed: the rows of those that aren't there go, and the lines that then have
+    /// nothing above or below them. Returns which rows went, in order.
+    fn collapse(&mut self, rows: &mut Vec<MenuEntry>) -> Vec<usize> {
+        if !self.guessed {
+            return Vec::new();
+        }
+        let mut went = Vec::new();
+        // The last line that stays so far, while no row that stays came after it.
+        let mut line = None;
+        let mut any = false;
+        for (ix, slot) in self.slots.iter().enumerate() {
+            match slot {
+                Slot::Gone => went.push(ix),
+                Slot::Line if line.is_some() || !any => went.push(ix),
+                Slot::Line => line = Some(ix),
+                Slot::Waiting | Slot::Read => {
+                    any = true;
+                    line = None;
+                }
+            }
+        }
+        went.extend(line);
+        went.sort_unstable();
+        for &ix in went.iter().rev() {
+            self.slots.remove(ix);
+            if ix < rows.len() {
+                rows.remove(ix);
+            }
+            if let Some(before) = &mut self.before {
+                before.places.remove(ix);
+            }
+        }
+        for (ix, slot) in self.slots.iter().enumerate() {
+            if *slot == Slot::Waiting
+                && let Some(MenuEntry::Item(item)) = rows.get_mut(ix)
+            {
+                item.command = MenuCommand::Recalled(ix);
+            }
+        }
+        self.picked = self.picked.and_then(|ix| moved_to(ix, &went));
+        // The line above the new ones, with nothing above it any more.
+        if self.slots.is_empty() && matches!(rows.first(), Some(MenuEntry::Separator)) {
+            rows.remove(0);
+        }
+        if rows.is_empty() {
+            rows.push(no_others());
+        }
+        went
+    }
+}
+
+/// Where row `ix` is once the rows `went` are gone; `None` when it is one of them.
+fn moved_to(ix: usize, went: &[usize]) -> Option<usize> {
+    let above = went.partition_point(|&gone| gone < ix);
+    (went.get(above) != Some(&ix)).then(|| ix - above)
 }
 
 /// `entry` keeps the picture of the row it replaces where it is the same one: it is uploaded
@@ -337,7 +427,7 @@ fn as_it_was(ix: usize, place: &Place) -> MenuEntry {
     let Place::Row(row) = place else {
         return MenuEntry::Separator;
     };
-    let icon = row.icon.clone().map(MenuIcon::new);
+    let icon = row.icon.clone();
     let pin = Some(row.text.clone());
     if row.submenu {
         return MenuEntry::Submenu {
@@ -379,7 +469,9 @@ impl ContextMenu {
         let Some(kind) = self.kind_to_recall(background) else {
             return;
         };
-        let before = menu_rows::recall(&kind);
+        let known = menu_rows::recall(&kind);
+        let guessed = known.is_none();
+        let before = known.or_else(|| menu_rows::guess(&kind));
         let places: &[Place] = before
             .as_ref()
             .map_or_default(|known| known.places.as_slice());
@@ -397,6 +489,7 @@ impl ContextMenu {
             names: menu_names::of_items(paths.iter().map(PathBuf::as_path)),
             slots: slots.collect(),
             before,
+            guessed,
             picked: None,
             read: Vec::new(),
             whole: false,
@@ -439,6 +532,30 @@ impl ContextMenu {
         (self.recall.as_ref()).is_some_and(|recall| !recall.slots.is_empty())
     }
 
+    /// Whether the rows the menu opened with stay where they are: they are the ones of this kind of
+    /// item, not guessed.
+    pub(super) fn rows_stay(&self) -> bool {
+        self.recalled() && (self.recall.as_ref()).is_some_and(|recall| !recall.guessed)
+    }
+
+    /// Rows `went` of the other programs' are gone: what is open and lit in their submenu goes with
+    /// its row. In the main menu, `refresh_inline` does that.
+    fn rows_went(&mut self, went: &[usize]) {
+        let inside = !self.expanded && self.open.first() == self.shell_slot.as_ref();
+        let Some(&first) = went.first().filter(|_| inside) else {
+            return;
+        };
+        match self.open.get(1).map(|&ix| moved_to(ix, went)) {
+            Some(Some(now)) => self.open[1] = now,
+            Some(None) => {
+                self.open.truncate(1);
+                self.highlighted = None;
+            }
+            None => self.highlighted = self.highlighted.and_then(|ix| moved_to(ix, went)),
+        }
+        self.note_moved(1, first);
+    }
+
     /// Whether item `ix` of the other programs' isn't the real one yet.
     pub(super) fn is_waiting(&self, ix: usize) -> bool {
         (self.recall.as_ref()).is_some_and(|recall| recall.slots.get(ix) == Some(&Slot::Waiting))
@@ -475,8 +592,10 @@ impl ContextMenu {
     /// The row with pin key `key` among the other programs' items that were read.
     pub(super) fn find_read(&self, key: &str) -> Option<&MenuEntry> {
         let rows = self.shell_children()?.iter().enumerate();
-        rows.filter(|(ix, _)| !self.is_waiting(*ix))
-            .find_map(|(_, row)| find_pinned(std::slice::from_ref(row), key))
+        let rows = rows
+            .filter(|(ix, _)| !self.is_waiting(*ix))
+            .map(|(_, row)| row);
+        find_pinned_as(rows, key, self.pin_verbs.get(key).map(String::as_str))
     }
 
     /// The other programs' items are `read`: shows them, each where it was ([`Recall`]). They are
@@ -497,10 +616,13 @@ impl ContextMenu {
         let came = recall.settle(rows, read);
         recall.whole = whole;
         recall.remember();
+        let went = recall.collapse(rows);
         // In the main menu, what moved is known once the rows are in it (`refresh_inline`).
         if let Some(from) = came.filter(|_| !self.expanded) {
-            self.note_moved(1, from);
+            let above = went.partition_point(|&gone| gone < from);
+            self.note_moved(1, from - above);
         }
+        self.rows_went(&went);
     }
 
     /// Something more of the items is in, or went: the next menu is to know.
@@ -523,9 +645,15 @@ impl ContextMenu {
             &mut self.entries,
             &mut self.source,
         );
-        let gone = rows.is_some_and(|rows| recall.grey_waiting(rows, |_| true));
+        let Some(rows) = rows else {
+            recall.remember();
+            return false;
+        };
+        let gone = recall.grey_waiting(rows, |_| true);
         recall.remember();
-        gone
+        let went = recall.collapse(rows);
+        self.rows_went(&went);
+        gone || !went.is_empty()
     }
 
     /// Item `ix` of the other programs' turned out to be none (a submenu with nothing in it, or
@@ -591,9 +719,11 @@ impl ContextMenu {
 
     /// Whether `entry` was picked and runs once it is read: it stays lit until then.
     pub(super) fn runs_soon(&self, entry: &MenuEntry) -> bool {
-        let MenuEntry::Item(item) = entry else {
-            return false;
-        };
+        matches!(entry, MenuEntry::Item(item) if self.item_runs_soon(item))
+    }
+
+    /// [`Self::runs_soon`] of an item, which may be a button of the icon row.
+    pub(super) fn item_runs_soon(&self, item: &MenuItem) -> bool {
         match item.command {
             MenuCommand::Recalled(ix) => {
                 (self.recall.as_ref()).is_some_and(|recall| recall.picked == Some(ix))
@@ -727,6 +857,7 @@ mod tests {
             names: vec!["git".into()],
             slots: vec![Slot::Waiting; places.len()],
             before: Some(Layout::of(places)),
+            guessed: false,
             picked: None,
             read: Vec::new(),
             whole: false,

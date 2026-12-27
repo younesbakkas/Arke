@@ -9,6 +9,7 @@ it that way. [CONTRIBUTING.md](../CONTRIBUTING.md) has the ground rules for the 
 | Crate | What it holds | Depends on |
 | --- | --- | --- |
 | `arke-formats` | File formats Arke reads: Office Open XML, Markdown, EXIF, text encodings, highlighting, design files' thumbnails | nothing of Arke |
+| `arke-channel` | The channels threads talk over, under the name `flume`: that crate's, compiled once instead of for each type of message | nothing of Arke |
 | `arke-lang` | The one list of Arke's languages: each one's own name, the system locales it stands for, how its menus put access keys, its plural forms (app, platform and xtask) | nothing of Arke |
 | `arke-notes` | The changeset format and the changelogs (app and xtask) | nothing of Arke |
 | `arke-core` | The directory model, sorting, filtering, the index, archives, `wide()` | formats |
@@ -136,8 +137,8 @@ it can't be used; the others take `wash` under the pointer and `wash_strong` whi
   sizes come from the theme; controls come from the components (a function named like a control draws one, or
   is on the list of those that stay local, with its reason); no source names one particular
   third-party program.
-- **CI:** the portable crates (`arke-core`, `arke-formats`, `arke-lang`, `arke-notes`, `arke-remote`,
-  `arke-platform`, and `arke-ui` with GPUI's Linux platform) and the app are also checked on
+- **CI:** the portable crates (`arke-channel`, `arke-core`, `arke-formats`, `arke-lang`,
+  `arke-notes`, `arke-remote`, `arke-platform`, and `arke-ui` with GPUI's Linux platform) and the app are also checked on
   Linux, so Windows-only code can't slip into shared code unnoticed. The app builds there on the
   platform layer's stand-ins (`platform/unported.rs`), which answer "unsupported"; its build
   script stops on other systems unless `ARKE_UNPORTED=1` is set.

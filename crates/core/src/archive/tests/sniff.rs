@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! An archive is read as what its first bytes say it is; its name only decides when they say
 //! nothing. A compressed tar called `x.tar`, a plain tar called `x.tar.gz`, a zip called `x.tar`:
 //! listing it as a folder, listing it for the preview and extracting it all work.

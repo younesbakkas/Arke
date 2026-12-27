@@ -1,31 +1,39 @@
-//! Sort flyout, opened from the Sort button beside the view switcher (#179). One column: the
-//! heading, the columns the folder can be sorted by with the current one checked, Ascending and
-//! Descending side by side, then "Group by" (#402) and where folders go (#309), each a row with its
-//! current choice that opens a submenu. "Group by" holds not grouped, by the sort's column, the
-//! columns, and folders as a group of their own (#995). Icons and Columns have no column headers,
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
+//! Sort flyout, opened from the Sort button beside the view switcher (#179). At the top the
+//! heading, with Ascending and Descending as two arrows at its end, over the columns the folder can
+//! be sorted by, two in a row in one track; then "Group by" (#402) and where folders go (#309),
+//! each its choices side by side (#2078). What is in use is raised in its track everywhere, and
+//! only a box has a mark. "Group by" has not grouped, by the sort's column, and "Other", which
+//! shows the column grouped by when it is another and opens a submenu of them, two in a row too, with
+//! folders as a group of their own (#995). Last, "Also apply to subfolders" (#2078, #2116), where
+//! views are remembered per folder (`folder_views.rs`). Icons and Columns have no column headers,
 //! so this is how they are sorted; in Details it is the same as the headers. The background menu's
-//! "Sort by" submenu offers the same choices, with "Group by" as a submenu of it
+//! "Sort by" submenu offers the same sorts and groupings, with "Group by" as a submenu of it
 //! (`explorer/menu/build.rs`).
 //!
 //! A sort goes through [`Explorer::set_sort`], as a header click does: the list resorts and the
 //! sort is remembered for the folder; so are where folders go and the grouping. The flyout stays
-//! open, so a column and a direction can be picked in a row, and so does a submenu after a pick;
+//! open, so a column and a direction can be picked in a row, and so does the submenu after a pick;
 //! clicking outside closes it, and Esc closes the submenu, then the flyout. It is only built while
 //! open.
 //!
-//! Its parts line up: the heading, the names, the direction buttons and the two rows' labels start
-//! at one edge, with the check marks left of it; the direction buttons and the chevrons end at
-//! one edge; the two values start together after the longer label. Its width follows the longest
-//! of these in the language shown, between [`FLYOUT_W`]'s ends; what still doesn't fit ends in
-//! "…" and shows whole in a tooltip.
+//! Its parts line up: the headings, the tracks and the box start at one edge, and the tracks end
+//! at one edge. Its width follows the longest of these in the language shown, between
+//! [`FLYOUT_W`]'s ends; what still doesn't fit ends in "…" and shows whole in a tooltip.
 //!
-//! A submenu opens beside its row once the pointer rests there, after the context menu's delay, or
-//! at once on a click; on the side with room, inside the window. It is drawn in the flyout's own
-//! element, so it is in the flyout's dialog for screen readers and the flyout keeps the keys.
-//! From the keyboard it works as `explorer/toolbar.rs` says (#322): Up and Down go through the
-//! rows, with the two directions one row, entered on the one in use; Left and Right go between
-//! the directions, and into and out of a submenu, which Enter and Space open too, on its current
-//! choice.
+//! The submenu opens beside the flyout once the pointer rests on "Other", after the context menu's
+//! delay, or at once on a click; on the side with room, inside the window. It is drawn in the
+//! flyout's own element, so it is in the flyout's dialog for screen readers and the flyout keeps
+//! the keys. From the keyboard it works as `explorer/toolbar.rs` says (#322): Up and Down go
+//! through the rows, straight up and down among the columns, and into other choices side by side
+//! on the one in use; Left and Right go between those in a row, and into and out of the submenu,
+//! which Enter and Space open too, on its current choice.
+//!
+//! The button, the directions, the track of columns and the panels are drawn by `sort_flyout.rs`,
+//! which the Recycle Bin's Sort flyout is made of too (#1042).
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -33,43 +41,26 @@ use std::rc::Rc;
 
 use arke_core::{SortColumn, SortSpec};
 use gpui::{
-    AnimationExt as _, AnyElement, AvailableSpace, Bounds, ClickEvent, Context, Div, ElementId,
-    FontWeight, MouseButton, MouseDownEvent, Pixels, ScrollHandle, Stateful, Task, Window,
-    anchored, canvas, deferred, div, point, prelude::*, px, svg,
+    AnimationExt as _, AnyElement, App, AvailableSpace, Bounds, ClickEvent, Context, Div,
+    ElementId, FontWeight, Pixels, ScrollHandle, Stateful, Task, Window, canvas, div, prelude::*,
+    px, svg,
 };
 use rust_i18n::t;
 
 use super::Explorer;
-use super::toolbar::{Choice, Mark, ToolbarStop as _};
+use super::sort_flyout::{
+    ChoiceRow, FLYOUT_W, FlyoutChoice, Looks, SORT_BUTTON, Track, around_rows, column_track,
+    columns_width, direction_track, heading, panel_width, sort_control, sort_dialog, sort_heading,
+    step_beside, step_rows, surface, wide_track,
+};
+use super::toolbar::{Choice, Mark};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::settings::FolderOrder;
 use crate::theme;
-use crate::workspace::TooltipBelowExt as _;
 
-/// The flyout's narrowest and widest, at 100%: in between, as wide as its longest row needs.
-const FLYOUT_W: (f32, f32) = (260., 360.);
-
-/// The same for a submenu.
-const SUBMENU_W: (f32, f32) = (190., 320.);
-
-/// The widest the labels of "Group by" and "Folders" get, at 100%: past it they are cut.
-const LABEL_MAX_W: f32 = 170.;
-
-/// The empty part of the chevron's box right of its arrow, as a share of the box: the box reaches
-/// past the edge by this much, so the arrow ends where the direction buttons do
-/// (`chevron-right.svg` draws it up to 11.15 of 16).
-const CHEVRON_BLANK: f32 = 4.85 / 16.;
-
-/// Where the names start in a row: after its padding, the check mark and the gap.
-fn names_left() -> Pixels {
-    theme::s_8() + theme::icon() + theme::s_8()
-}
-
-/// Between a row's label and its value.
-fn value_gap() -> Pixels {
-    theme::s_12()
-}
+/// The submenu's narrowest and widest, at 100%, as [`FLYOUT_W`] is the flyout's.
+const SUBMENU_W: (f32, f32) = (190., 400.);
 
 /// Where folders can go, in the order Settings lists them.
 const FOLDER_ORDERS: [FolderOrder; 3] = [
@@ -84,6 +75,15 @@ fn folder_order_label(order: FolderOrder) -> Cow<'static, str> {
         FolderOrder::First => t!("settings.folders_first"),
         FolderOrder::AlwaysFirst => t!("settings.folders_always_first"),
         FolderOrder::Mixed => t!("settings.folders_mixed"),
+    }
+}
+
+/// The same in a word or two, for the flyout's segments under the heading "Folders".
+fn folder_order_short(order: FolderOrder) -> Cow<'static, str> {
+    match order {
+        FolderOrder::First => t!("sort.folders_follow"),
+        FolderOrder::AlwaysFirst => t!("settings.folders_always_first"),
+        FolderOrder::Mixed => t!("sort.folders_mixed"),
     }
 }
 
@@ -103,7 +103,7 @@ const fn folder_order_key(order: FolderOrder) -> &'static str {
 
 /// The columns offered, in the order of the Files app's menu and then the extra ones. Link target
 /// has nothing to sort by (see `Col::sort_column`).
-pub(crate) const SORT_COLUMNS: [SortColumn; 9] = [
+pub(crate) const SORT_COLUMNS: [SortColumn; 10] = [
     SortColumn::Name,
     SortColumn::Modified,
     SortColumn::Type,
@@ -113,6 +113,7 @@ pub(crate) const SORT_COLUMNS: [SortColumn; 9] = [
     SortColumn::Attributes,
     SortColumn::Dimensions,
     SortColumn::Length,
+    SortColumn::Bitrate,
 ];
 
 /// The column's name, as its Details header shows it.
@@ -128,6 +129,7 @@ pub(super) fn column_label(column: SortColumn) -> Cow<'static, str> {
         SortColumn::Dimensions => t!("col.dimensions"),
         // The preview's "Length" row names it already.
         SortColumn::Length => t!("preview.duration"),
+        SortColumn::Bitrate => t!("preview.bitrate"),
     }
 }
 
@@ -143,6 +145,7 @@ const fn column_key(column: SortColumn) -> &'static str {
         SortColumn::Attributes => "attributes",
         SortColumn::Dimensions => "dimensions",
         SortColumn::Length => "length",
+        SortColumn::Bitrate => "bitrate",
     }
 }
 
@@ -193,78 +196,56 @@ pub(crate) fn group_picks(columns: &[SortColumn]) -> Vec<GroupPick> {
         .collect()
 }
 
-/// The flyout's rows that open a submenu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SortSubmenu {
-    /// "Group by".
-    Group,
-    /// Where folders go.
-    Folders,
-}
-
-impl SortSubmenu {
-    /// The row's label, which also names the submenu.
-    fn label(self) -> Cow<'static, str> {
-        match self {
-            Self::Group => t!("menu.group_by"),
-            Self::Folders => t!("settings.folders"),
-        }
-    }
-
-    /// Short stable name, for test selectors.
-    const fn key(self) -> &'static str {
-        match self {
-            Self::Group => "group",
-            Self::Folders => "folders",
-        }
-    }
-}
-
-/// The flyout's choices in order: the `columns`, the two directions, and the rows that open the
-/// submenus.
-pub(super) fn sort_choices(columns: &[SortColumn]) -> Vec<Choice> {
-    columns
-        .iter()
-        .copied()
-        .map(Choice::SortBy)
-        .chain([Choice::SortOrder(true), Choice::SortOrder(false)])
-        .chain([
-            Choice::Submenu(SortSubmenu::Group),
-            Choice::Submenu(SortSubmenu::Folders),
-        ])
+/// The flyout's choices in order: the two directions, the `columns`, the groupings, where folders
+/// go, and the box for the subfolders where there is one (`subfolders`).
+fn sort_choices(columns: &[SortColumn], subfolders: bool) -> Vec<Choice> {
+    [Choice::SortOrder(true), Choice::SortOrder(false)]
+        .into_iter()
+        .chain(columns.iter().copied().map(Choice::SortBy))
+        .chain([Choice::GroupOff, Choice::GroupBy(None), Choice::GroupOther])
+        .chain(FOLDER_ORDERS.map(Choice::FolderOrder))
+        .chain(subfolders.then_some(Choice::ForSubfolders))
         .collect()
 }
 
-/// A submenu's choices in order, for a folder that offers `columns`.
-fn submenu_choices(of: SortSubmenu, columns: &[SortColumn]) -> Vec<Choice> {
-    match of {
-        SortSubmenu::Group => group_picks(columns)
-            .into_iter()
-            .map(GroupPick::choice)
-            .collect(),
-        SortSubmenu::Folders => FOLDER_ORDERS.map(Choice::FolderOrder).to_vec(),
+/// The submenu's entries in order, for a folder that offers `columns`: what [`group_picks`] has
+/// beyond the two in the flyout itself.
+fn submenu_picks(columns: &[SortColumn]) -> impl Iterator<Item = GroupPick> {
+    group_picks(columns)
+        .into_iter()
+        .filter(|pick| !matches!(pick, GroupPick::Off | GroupPick::BySort))
+}
+
+impl FlyoutChoice for Choice {
+    fn track(self) -> Option<Track> {
+        match self {
+            Self::SortOrder(_) => Some(Track::Direction),
+            Self::SortBy(_) | Self::GroupBy(Some(_)) => Some(Track::Columns),
+            Self::GroupOff | Self::GroupBy(None) | Self::GroupOther => Some(Track::Grouping),
+            Self::FolderOrder(_) => Some(Track::Folders),
+            _ => None,
+        }
     }
 }
 
-/// Where the row of `choice`, the `at`th of its list, is among the children of the list's scroll
-/// area, which holds the heading, the lines and the direction buttons (one child for both) too.
-const fn child_at(choice: Choice, at: usize) -> usize {
+/// Where `choice` is among the children of its list's scroll area, which holds the headings and
+/// the lines too, and choices in one track as one child.
+const fn child_at(choice: Choice) -> usize {
     match choice {
-        // The first column brings the heading above it into view.
-        Choice::SortBy(_) if at == 0 => 0,
-        Choice::SortBy(_)
-        | Choice::SortOrder(true)
-        | Choice::Submenu(_)
-        | Choice::GroupBy(Some(_)) => at + 1,
-        Choice::FoldersOwnGroup => at + 2,
-        _ => at,
+        Choice::SortBy(_) => 1,
+        Choice::GroupOff | Choice::GroupBy(None) | Choice::GroupOther => 3,
+        Choice::FolderOrder(_) => 5,
+        Choice::ForSubfolders => 7,
+        // The submenu's: the columns, a line, the box.
+        Choice::FoldersOwnGroup => 2,
+        // The directions, beside the first heading, and the submenu's columns.
+        _ => 0,
     }
 }
 
 /// The open submenu.
 #[derive(Clone, Copy)]
 struct OpenSubmenu {
-    of: SortSubmenu,
     /// It has the keyboard: opened from it, or entered with Right.
     keys: bool,
 }
@@ -277,7 +258,7 @@ pub(crate) struct SortOptions {
     closing: Option<crate::motion::Leaving<()>>,
     /// The submenu beside it, kept while the flyout fades out.
     submenu: Option<OpenSubmenu>,
-    /// The pointer rests on a row: after a moment its submenu opens, or the open one closes.
+    /// The pointer rests on a choice: after a moment the submenu opens or closes.
     hover: Option<Task<()>>,
     /// Where the flyout's rows are scrolled to, in a window too low for them.
     scroll: ScrollHandle,
@@ -306,59 +287,63 @@ impl SortOptions {
     }
 }
 
-/// How wide the flyout is and its rows' parts, for the language shown.
-struct Widths {
-    flyout: Pixels,
-    /// The labels of "Group by" and "Folders": as wide as the longer one.
-    label: Pixels,
-    /// What the values have, between the labels and the chevrons.
-    value: Pixels,
+/// A box and the gap after it, before its text.
+fn before_text() -> Pixels {
+    theme::icon() + theme::s_8()
 }
 
-/// What the flyout's width holds besides the labels and the values: its padding, the row's part
-/// left of the names, the gap to the values, and the gap and the chevron after them.
-fn around_values() -> Pixels {
-    theme::s_8() * 2.
-        + names_left()
-        + value_gap()
-        + theme::s_8()
-        + theme::icon() * (1. - CHEVRON_BLANK)
-        + theme::s_8()
+/// How wide a box with the text `label` is when it isn't cut.
+fn box_width(label: &str, window: &Window) -> Pixels {
+    let text = super::details::text_width(window, label, theme::fs_14(), theme::fw_text());
+    before_text() + text.ceil() + px(1.)
 }
 
-/// The widths for a folder that offers `columns`, from its texts in the language shown: the
-/// labels the longer one's, the values the longest any of them can show.
-fn widths(columns: &[SortColumn], window: &Window) -> Widths {
-    let wide =
-        |text: &str| super::details::text_width(window, text, theme::fs_14(), FontWeight::NORMAL);
-    let label = wide(&SortSubmenu::Group.label()).max(wide(&SortSubmenu::Folders.label()));
-    let label = (label.ceil() + px(1.)).min(theme::scaled_px(LABEL_MAX_W));
-    let value = group_picks(columns)
-        .into_iter()
-        .filter(|pick| *pick != GroupPick::FoldersOwn)
-        .map(|pick| wide(&pick.label()))
-        .chain(FOLDER_ORDERS.map(|order| wide(&folder_order_label(order))))
+/// The names of `columns`.
+fn column_labels(columns: &[SortColumn]) -> impl Iterator<Item = Cow<'static, str>> {
+    columns.iter().map(|column| column_label(*column))
+}
+
+/// How wide a track of segments with these `texts` is when none is cut: their padding, the gaps
+/// and the track's own padding, and the chevron one of them may have (`chevron`).
+fn segments_width(texts: &[&str], chevron: bool, window: &Window) -> Pixels {
+    let texts: Pixels = texts
+        .iter()
+        .map(|text| {
+            // Room for the rounding of each text's own box.
+            super::details::text_width(window, text, theme::fs_12(), FontWeight::NORMAL).ceil()
+                + px(1.)
+                + theme::s_8() * 2.
+                + theme::s_2()
+        })
+        .sum();
+    let chevron = if chevron {
+        theme::icon_sm() + theme::s_2()
+    } else {
+        px(0.)
+    };
+    texts + theme::s_2() + chevron
+}
+
+/// The flyout's width for a folder that offers `columns`, from its texts in the language shown:
+/// the columns, the groupings, with the longest column "Other" can show, where folders go, and the
+/// box for the subfolders. The same whatever is picked.
+fn flyout_width(columns: &[SortColumn], window: &Window) -> Pixels {
+    let (off, by_sort) = (GroupPick::Off.label(), GroupPick::BySort.label());
+    let grouping = column_labels(columns)
+        .chain([t!("menu.group_other")])
+        .map(|other| segments_width(&[&off, &by_sort, &other], true, window))
         .max()
         .unwrap_or_default();
-    let around = around_values();
-    let flyout = (around + label + value.ceil() + px(1.))
-        .clamp(theme::scaled_px(FLYOUT_W.0), theme::scaled_px(FLYOUT_W.1));
-    Widths {
-        flyout,
-        label,
-        value: flyout - around - label,
-    }
+    let folders = FOLDER_ORDERS.map(folder_order_short);
+    let folders = segments_width(&folders.each_ref().map(|name| &**name), false, window);
+    let rows = columns_width(column_labels(columns), window)
+        .max(grouping)
+        .max(folders)
+        .max(box_width(&t!("sort.subfolders"), window));
+    panel_width(rows, FLYOUT_W)
 }
 
-/// A choice's row as drawn: its element id, test selector, name and what picking it does.
-struct ChoiceRow {
-    id: ElementId,
-    selector: String,
-    label: Cow<'static, str>,
-    choice: Choice,
-}
-
-impl ChoiceRow {
+impl ChoiceRow<Choice> {
     fn column(column: SortColumn) -> Self {
         Self {
             id: ("sort-by", column as usize).into(),
@@ -386,21 +371,21 @@ impl ChoiceRow {
         }
     }
 
-    fn folders(order: FolderOrder) -> Self {
+    fn for_subfolders() -> Self {
         Self {
-            id: ("folder-order", order as usize).into(),
-            selector: format!("folder-order-{}", folder_order_key(order)),
-            label: folder_order_label(order),
-            choice: Choice::FolderOrder(order),
+            id: "for-subfolders".into(),
+            selector: "for-subfolders".to_owned(),
+            label: t!("sort.subfolders"),
+            choice: Choice::ForSubfolders,
         }
     }
 }
 
 impl Explorer {
     /// The columns this folder can be sorted and grouped by, in the order of [`SORT_COLUMNS`].
-    /// A server and an archive list no created time, no picture sizes and no lengths (reading
-    /// those would download or unpack every file), so there they are left out of the flyout, the
-    /// menus and the headers.
+    /// A server and an archive list no created time, no picture sizes, no lengths and no bitrates
+    /// (reading those would download or unpack every file), so there they are left out of the
+    /// flyout, the menus and the headers.
     pub(crate) fn sort_columns(&self) -> Vec<SortColumn> {
         SORT_COLUMNS
             .into_iter()
@@ -413,7 +398,10 @@ impl Explorer {
         !(self.off_disk()
             && matches!(
                 column,
-                SortColumn::Created | SortColumn::Dimensions | SortColumn::Length
+                SortColumn::Created
+                    | SortColumn::Dimensions
+                    | SortColumn::Length
+                    | SortColumn::Bitrate
             ))
     }
 
@@ -421,16 +409,12 @@ impl Explorer {
     /// on the column sorted by.
     fn toggle_sort_options_by_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.toggle_sort_options(cx);
-        let at = self
-            .sort_columns()
-            .iter()
-            .position(|c| *c == self.sort.column)
-            .unwrap_or(0);
+        let choice = Choice::SortBy(self.sort.column);
+        let at = self.sort_choice_ix(choice);
         if self.sort_options.open {
-            let child = child_at(Choice::SortBy(self.sort.column), at);
-            self.sort_options.scroll.scroll_to_item(child);
+            self.sort_options.scroll.scroll_to_item(child_at(choice));
         }
-        self.flyout_by_key(self.sort_options.open, at, "sort-options", window, cx);
+        self.flyout_by_key(self.sort_options.open, at, SORT_BUTTON, window, cx);
     }
 
     /// Opens or closes the flyout.
@@ -469,75 +453,59 @@ impl Explorer {
         if !self.sort_options.open || self.sort_options.submenu.is_none() {
             return false;
         }
-        self.show_sort_submenu(None, false, cx);
+        self.show_sort_submenu(None, cx);
         true
     }
 
-    /// Opens submenu `of`: with the keyboard in it on its current choice (`keys`), or for the
+    /// Opens the submenu: with the keyboard in it on its current choice (`keys`), or for the
     /// pointer.
-    pub(super) fn open_sort_submenu(
-        &mut self,
-        of: SortSubmenu,
-        keys: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.show_sort_submenu(Some(of), keys, cx);
+    pub(super) fn open_sort_submenu(&mut self, keys: bool, cx: &mut Context<Self>) {
+        self.show_sort_submenu(Some(OpenSubmenu { keys }), cx);
     }
 
-    /// Shows submenu `to`, or none. The keyboard leaves a submenu it was in for that submenu's
-    /// row, and goes into the new one with `keys`.
-    fn show_sort_submenu(&mut self, to: Option<SortSubmenu>, keys: bool, cx: &mut Context<Self>) {
+    /// Shows the submenu as `to` says, or closes it. The keyboard leaves it for the segment that
+    /// opens it.
+    fn show_sort_submenu(&mut self, to: Option<OpenSubmenu>, cx: &mut Context<Self>) {
         self.sort_options.hover = None;
         let was = self.sort_options.submenu.take();
-        if let Some(was) = was.filter(|was| was.keys) {
-            self.flyout.at = self.sort_choice_ix(Choice::Submenu(was.of));
+        if was.is_some_and(|was| was.keys) {
+            self.flyout.at = self.sort_choice_ix(Choice::GroupOther);
         }
-        if let Some(of) = to {
-            if was.is_none_or(|was| was.of != of) {
+        if let Some(open) = to {
+            if was.is_none() {
                 self.sort_options.submenu_scroll = ScrollHandle::new();
             }
-            self.sort_options.submenu = Some(OpenSubmenu { of, keys });
-            if keys {
-                let choices = submenu_choices(of, &self.sort_columns());
-                // On the choice in use; folders as a group of their own is a switch beside it.
-                let at = choices
-                    .iter()
-                    .position(|c| *c != Choice::FoldersOwnGroup && self.sort_choice_on(*c))
+            self.sort_options.submenu = Some(open);
+            if open.keys {
+                // On the column grouped by; folders as a group of their own is a switch beside it.
+                self.flyout.at = submenu_picks(&self.sort_columns())
+                    .map(GroupPick::choice)
+                    .position(|c| c != Choice::FoldersOwnGroup && self.sort_choice_on(c, cx))
                     .unwrap_or(0);
-                self.flyout.at = at;
-                let child = choices.get(at).map_or(0, |choice| child_at(*choice, at));
-                self.sort_options.submenu_scroll.scroll_to_item(child);
             }
         }
         cx.notify();
     }
 
-    /// A screen reader opened or closed submenu `of`: as Enter on its row and Esc in it do. The
+    /// A screen reader opened or closed the submenu: as Enter on its segment and Esc in it do. The
     /// flyout takes the keyboard if it hasn't it.
-    fn toggle_sort_submenu_by_key(
-        &mut self,
-        of: SortSubmenu,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let at = self.sort_choice_ix(Choice::Submenu(of));
+    fn toggle_sort_submenu_by_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.sort_choice_ix(Choice::GroupOther);
         if self.flyout_held(window) {
             self.flyout.at = at;
         } else {
-            self.flyout_by_key(true, at, "sort-options", window, cx);
+            self.flyout_by_key(true, at, SORT_BUTTON, window, cx);
         }
-        if self.sort_options.submenu.is_some_and(|open| open.of == of) {
-            self.close_sort_submenu(cx);
-        } else {
-            self.open_sort_submenu(of, true, cx);
+        if !self.close_sort_submenu(cx) {
+            self.open_sort_submenu(true, cx);
         }
     }
 
-    /// The pointer came onto a row that opens `want` (`None`: one that opens nothing): after the
-    /// context menu's delay its submenu opens, or the open one closes, so moving across to a
-    /// submenu over another row doesn't close it (`explorer/menu/keys.rs`).
-    fn hover_sort_row(&mut self, want: Option<SortSubmenu>, cx: &mut Context<Self>) {
-        let open = self.sort_options.submenu.map(|open| open.of);
+    /// The pointer came onto a choice that opens the submenu (`want`) or one that doesn't: after
+    /// the context menu's delay it opens or closes, so moving across to it over another choice
+    /// doesn't close it (`explorer/menu/keys.rs`).
+    fn hover_sort_row(&mut self, want: bool, cx: &mut Context<Self>) {
+        let open = self.sort_options.submenu.is_some();
         if !self.sort_options.open || want == open {
             self.sort_options.hover = None;
             return;
@@ -548,15 +516,15 @@ impl Explorer {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.sort_options.open {
-                    this.show_sort_submenu(want, false, cx);
+                    this.show_sort_submenu(want.then_some(OpenSubmenu { keys: false }), cx);
                 }
             });
         }));
     }
 
-    /// What the pointer coming onto a row that opens `want` does ([`Self::hover_sort_row`]).
+    /// What the pointer coming onto a choice does ([`Self::hover_sort_row`]).
     fn hovering(
-        want: Option<SortSubmenu>,
+        want: bool,
         cx: &mut Context<Self>,
     ) -> impl Fn(&bool, &mut Window, &mut gpui::App) + 'static {
         cx.listener(move |this, hovered: &bool, _, cx| {
@@ -568,24 +536,25 @@ impl Explorer {
 
     /// The choices the keyboard goes through: the submenu's while it is in one, else the
     /// flyout's.
-    pub(super) fn sort_flyout_choices(&self) -> Vec<Choice> {
+    pub(super) fn sort_flyout_choices(&self, cx: &App) -> Vec<Choice> {
         let columns = self.sort_columns();
-        match self.sort_options.submenu.filter(|open| open.keys) {
-            Some(open) => submenu_choices(open.of, &columns),
-            None => sort_choices(&columns),
+        if self.sort_options.submenu.is_some_and(|open| open.keys) {
+            submenu_picks(&columns).map(GroupPick::choice).collect()
+        } else {
+            sort_choices(&columns, self.for_subfolders(cx).is_some())
         }
     }
 
-    /// Where `choice` is among the flyout's own choices.
+    /// Where `choice` is among the flyout's own choices (not the box for the subfolders).
     fn sort_choice_ix(&self, choice: Choice) -> usize {
-        sort_choices(&self.sort_columns())
+        sort_choices(&self.sort_columns(), false)
             .iter()
             .position(|c| *c == choice)
             .unwrap_or(0)
     }
 
-    /// Whether `choice` is the one in use (for folders as a group of their own: on).
-    fn sort_choice_on(&self, choice: Choice) -> bool {
+    /// Whether `choice` is the one in use (for a check box: checked).
+    fn sort_choice_on(&self, choice: Choice, cx: &App) -> bool {
         let grouping = self.group_choice();
         match choice {
             Choice::SortBy(column) => self.sort.column == column,
@@ -593,7 +562,9 @@ impl Explorer {
             Choice::FolderOrder(order) => self.folder_order() == order,
             Choice::GroupOff => !grouping.on,
             Choice::GroupBy(by) => grouping.on && grouping.by == by,
+            Choice::GroupOther => grouping.on && grouping.by.is_some(),
             Choice::FoldersOwnGroup => grouping.folders_own,
+            Choice::ForSubfolders => self.for_subfolders(cx) == Some(true),
             _ => false,
         }
     }
@@ -604,58 +575,35 @@ impl Explorer {
         choice != Choice::FoldersOwnGroup || self.group_choice().folders_own_counts(&self.sort)
     }
 
-    /// What submenu `of`'s row shows as its current choice.
-    fn sort_submenu_value(&self, of: SortSubmenu) -> Cow<'static, str> {
-        match of {
-            SortSubmenu::Group => {
-                let grouping = self.group_choice();
-                let pick = match (grouping.on, grouping.by) {
-                    (false, _) => GroupPick::Off,
-                    (true, None) => GroupPick::BySort,
-                    (true, Some(column)) => GroupPick::By(column),
-                };
-                pick.label()
-            }
-            SortSubmenu::Folders => folder_order_label(self.folder_order()),
-        }
+    /// Up or Down from choice `at` of `choices` ([`step_rows`]).
+    pub(super) fn sort_flyout_step(
+        &self,
+        choices: &[Choice],
+        at: usize,
+        down: bool,
+        cx: &App,
+    ) -> usize {
+        step_rows(choices, at, down, &|choice| self.sort_choice_on(choice, cx))
     }
 
-    /// Up or Down from choice `at` of `choices`: the two directions are one row, entered on the
-    /// one in use. The ends don't wrap round.
-    pub(super) fn sort_flyout_step(&self, choices: &[Choice], at: usize, down: bool) -> usize {
-        let last = choices.len().saturating_sub(1);
-        let next = |ix: usize| {
-            if down {
-                (ix + 1).min(last)
-            } else {
-                ix.saturating_sub(1)
-            }
-        };
-        let direction = |ix: usize| matches!(choices.get(ix), Some(Choice::SortOrder(_)));
-        let mut to = next(at);
-        if direction(at) && direction(to) {
-            to = next(to);
+    /// Left or Right (`right`) on choice `at` of `choices`: between choices side by side, into the
+    /// submenu from the last grouping, and out of it back there.
+    pub(super) fn sort_flyout_sideways(
+        &mut self,
+        choices: &[Choice],
+        at: usize,
+        right: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if right && choices[at] == Choice::GroupOther {
+            self.open_sort_submenu(true, cx);
+            return;
         }
-        if direction(to) && !direction(at) {
-            let in_use = Choice::SortOrder(self.sort.ascending);
-            return choices.iter().position(|c| *c == in_use).unwrap_or(to);
-        }
-        to
-    }
-
-    /// Left or Right (`right`) on choice `on`: between the two directions, into a submenu from
-    /// its row, and out of a submenu back to its row.
-    pub(super) fn sort_flyout_sideways(&mut self, on: Choice, right: bool, cx: &mut Context<Self>) {
-        match on {
-            Choice::Submenu(of) if right => self.open_sort_submenu(of, true, cx),
-            Choice::SortOrder(_) => {
-                self.flyout.at = self.sort_choice_ix(Choice::SortOrder(!right));
-                cx.notify();
-            }
-            _ if !right => {
-                self.close_sort_submenu(cx);
-            }
-            _ => {}
+        if let Some(to) = step_beside(choices, at, right) {
+            self.flyout.at = to;
+            cx.notify();
+        } else if !right {
+            self.close_sort_submenu(cx);
         }
     }
 
@@ -666,8 +614,7 @@ impl Explorer {
         if !in_submenu {
             self.close_sort_submenu(cx);
         }
-        let at = self.flyout.at;
-        let Some(&choice) = choices.get(at) else {
+        let Some(&choice) = choices.get(self.flyout.at) else {
             return;
         };
         let scroll = if in_submenu {
@@ -675,7 +622,7 @@ impl Explorer {
         } else {
             &self.sort_options.scroll
         };
-        scroll.scroll_to_item(child_at(choice, at));
+        scroll.scroll_to_item(child_at(choice));
     }
 
     /// A column picked in the flyout or the background menu: a plain click on its header (it
@@ -699,114 +646,27 @@ impl Explorer {
         self.set_sort(sort, cx);
     }
 
-    /// The Sort button with the open flyout under it. Beside the sort icon, a small arrow shows
-    /// the direction, as in the column headers.
+    /// The Sort button with the open flyout under it ([`sort_control`]).
     pub(super) fn render_sort_options(
         &self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let open = self.sort_options.open;
-        // Up for ascending, as the header's arrow.
-        let turn = if self.sort.ascending {
-            -std::f32::consts::FRAC_PI_2
-        } else {
-            std::f32::consts::FRAC_PI_2
-        };
-        let arrow = svg()
-            .path(Icon::ChevronRight.path())
-            .size(theme::icon_sm())
-            .flex_none()
-            .text_color(if open {
-                theme::text()
-            } else {
-                theme::text_subtle()
-            })
-            .with_transformation(gpui::Transformation::rotate(gpui::radians(turn)));
-        let button = div()
-            .id("sort-options")
-            .debug_selector(|| "sort-options".to_owned())
-            .a11y_button(t!("view.sort"))
-            .a11y_open_close(open, cx.entity().downgrade(), |this, window, cx| {
-                this.toggle_sort_options_by_key(window, cx);
-            })
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .gap(theme::s_2())
-            .h(theme::h_ctl_sm())
-            .px(theme::s_6())
-            .rounded(theme::r_8())
-            .cursor_pointer()
-            .when(open, |d| d.bg(theme::wash_strong()))
-            .when(!open, |d| d.hover(|s| s.bg(theme::wash())))
-            .child(
-                svg()
-                    .path(Icon::Sort.path())
-                    .size(theme::icon())
-                    .flex_none()
-                    .text_color(if open {
-                        theme::text()
-                    } else {
-                        theme::text_subtle()
-                    }),
-            )
-            .child(arrow)
-            // Opens on press, like a menu; the scrim closes it again.
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.toggle_sort_options(cx);
-                    this.flyout_return("sort-options", window, cx);
-                }),
-            )
-            .toolbar_menu("sort-options", {
-                let this = cx.entity().downgrade();
-                move |window, cx| {
-                    let _ = this.update(cx, |this, cx| this.toggle_sort_options_by_key(window, cx));
-                }
-            })
-            .when(!open, |d| d.tooltip_below(t!("view.sort")));
-        let mut root = div().relative().flex_none().child(button);
-        if open {
-            let viewport = window.viewport_size();
-            let scrim = deferred(
-                anchored().position(point(px(0.), px(0.))).child(
-                    div()
-                        .id("sort-options-scrim")
-                        .w(viewport.width)
-                        .h(viewport.height)
-                        .occlude()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                                cx.stop_propagation();
-                                this.close_sort_options(cx);
-                                this.flyout_return("sort-options", window, cx);
-                            }),
-                        ),
-                ),
-            )
-            .with_priority(1);
-            let panel = crate::motion::appear(
-                div().child(self.sort_options_panel(window, cx)),
-                "sort-options-appear",
-                0.,
-                -crate::motion::NUDGE,
-            );
-            root = root.child(scrim).child(Self::view_options_flyout(panel));
-        } else if let Some(ghost) = &self.sort_options.closing {
-            let panel = crate::motion::leave(
-                div().child(self.sort_options_panel(window, cx)),
-                ghost.id("sort-options-leave"),
-                0.,
-                -crate::motion::NUDGE,
-            );
-            root = root.child(Self::view_options_flyout(panel));
-        }
-        root.into_any_element()
+        let options = &self.sort_options;
+        let panel = (options.open || options.closing.is_some())
+            .then(|| self.sort_options_panel(window, cx).into_any_element());
+        sort_control(
+            self.sort.ascending,
+            (options.open, options.closing.as_ref()),
+            |this: &mut Self, window, cx| {
+                this.toggle_sort_options(cx);
+                this.flyout_return(SORT_BUTTON, window, cx);
+            },
+            Self::toggle_sort_options_by_key,
+            panel,
+            window,
+            cx,
+        )
     }
 
     /// The flyout, and its submenu when one is open. They are one dialog for screen readers, which
@@ -817,7 +677,8 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let offered = self.sort_columns();
-        let choices = sort_choices(&offered);
+        let subfolders = self.for_subfolders(cx).is_some();
+        let choices = sort_choices(&offered, subfolders);
         let submenu = self.sort_options.submenu;
         // With the keyboard in the submenu, it is on none of the flyout's own rows.
         let keys_here = submenu.is_none_or(|open| !open.keys);
@@ -828,27 +689,47 @@ impl Explorer {
                 (false, false)
             }
         };
-        let widths = widths(&offered, window);
-        let names_room = widths.flyout - theme::s_8() * 2. - names_left() - theme::s_8();
-        let mut rows: Vec<AnyElement> = Vec::with_capacity(offered.len() + 5);
-        rows.push(heading(t!("settings.sort_by")));
-        for column in offered.iter().copied() {
-            let mark = mark(Choice::SortBy(column));
-            let row = self.choice_row(ChoiceRow::column(column), mark, names_room, window, cx);
-            rows.push(row.on_hover(Self::hovering(None, cx)).into_any_element());
-        }
-        rows.push(self.direction_buttons(names_room, &mark, window, cx));
-        rows.push(separator().into_any_element());
-        // Where the row whose submenu is open is drawn, for the submenu to open beside it.
+        let width = flyout_width(&offered, window);
+        let room = width - around_rows();
+        // Where each is among them: `child_at`.
+        let mut rows: Vec<AnyElement> = Vec::with_capacity(8);
+        let directions = direction_track(
+            [true, false].map(Choice::SortOrder),
+            &Looks {
+                on: &|choice: Choice| self.sort_choice_on(choice, cx),
+                mark: &mark,
+            },
+            Self::pick_choice,
+            cx,
+        )
+        .on_hover(Self::hovering(false, cx));
+        rows.push(sort_heading(directions));
+        let cells = offered.iter().copied().map(ChoiceRow::column);
+        rows.push(
+            self.columns_to_pick("sort-columns", cells, room, &mark, window, cx)
+                .a11y(gpui::Role::Group, t!("settings.sort_by"))
+                .on_hover(Self::hovering(false, cx))
+                .into_any_element(),
+        );
+        // Where the segment that opens the submenu is drawn, for the submenu to open level with it.
         let opener = Rc::new(Cell::new(Bounds::default()));
-        for of in [SortSubmenu::Group, SortSubmenu::Folders] {
-            let mark = mark(Choice::Submenu(of));
-            rows.push(self.opener_row(of, &widths, mark, &opener, window, cx));
+        rows.push(over_track(heading("group-heading", t!("menu.group_by"))));
+        rows.push(self.group_buttons(room, &mark, &opener, window, cx));
+        rows.push(over_track(heading(
+            "folders-heading",
+            t!("settings.folders"),
+        )));
+        rows.push(self.folder_order_buttons(&mark, cx));
+        if subfolders {
+            rows.push(separator().into_any_element());
+            let mark = mark(Choice::ForSubfolders);
+            let row = self.box_row(ChoiceRow::for_subfolders(), mark, room, window, cx);
+            rows.push(row.on_hover(Self::hovering(false, cx)).into_any_element());
         }
         let drawn_at = Rc::new(Cell::new(Bounds::default()));
         let flyout = surface(
             "sort-flyout",
-            widths.flyout,
+            width,
             &self.sort_options.scroll,
             rows,
             window,
@@ -856,23 +737,37 @@ impl Explorer {
         .child(record_bounds(&drawn_at));
         let submenu = submenu
             .map(|open| self.render_sort_submenu(open, &offered, (drawn_at, opener), window, cx));
-        div()
-            .id("sort-options-panel")
-            .a11y(gpui::Role::Dialog, t!("view.sort"))
+        sort_dialog()
             .map(|d| self.flyout_keys(self.sort_options.open, d, window, cx))
-            .relative()
             .child(flyout)
             .children(submenu)
     }
 
-    /// A choice in the flyout or a submenu: a check when it is the one in use, then its name,
-    /// read as one of a group of choices, or as a check box for folders as a group of their own.
-    /// `(claim, ring)`: the keyboard is on it (see `explorer/toolbar.rs`). A name longer than
-    /// `room` ends in "…" and shows whole in a tooltip. One that would change nothing is grey
-    /// ([`Self::sort_choice_usable`]).
-    fn choice_row(
+    /// The track of `columns` ([`column_track`]): to sort by in the flyout, to group by in its
+    /// submenu.
+    fn columns_to_pick(
         &self,
-        row: ChoiceRow,
+        id: &'static str,
+        columns: impl Iterator<Item = ChoiceRow<Choice>>,
+        room: Pixels,
+        mark: &dyn Fn(Choice) -> Mark,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let looks = Looks {
+            on: &|choice: Choice| self.sort_choice_on(choice, cx),
+            mark,
+        };
+        column_track(id, columns, room, &looks, Self::pick_choice, window, cx)
+    }
+
+    /// A check box in the flyout or the submenu: folders as a group of their own, and the
+    /// subfolders. `(claim, ring)`: the keyboard is on it (see `explorer/toolbar.rs`). A name that
+    /// doesn't fit in `room` with the box ends in "…" and shows whole in a tooltip. One that would
+    /// change nothing is grey ([`Self::sort_choice_usable`]).
+    fn box_row(
+        &self,
+        row: ChoiceRow<Choice>,
         (claim, ring): Mark,
         room: Pixels,
         window: &Window,
@@ -884,27 +779,24 @@ impl Explorer {
             label,
             choice,
         } = row;
-        let checked = self.sort_choice_on(choice);
+        let checked = self.sort_choice_on(choice, cx);
         let usable = self.sort_choice_usable(choice);
-        // On or off, not one of a group of choices.
-        let role = if choice == Choice::FoldersOwnGroup {
-            gpui::Role::CheckBox
-        } else {
-            gpui::Role::RadioButton
-        };
-        let weight = if checked {
-            theme::FW_STRONG
-        } else {
-            FontWeight::NORMAL
-        };
-        let cut = super::details::text_width(window, &label, theme::fs_14(), weight) > room;
+        let cut = box_width(&label, window) > room;
         let label = label.into_owned();
+        // What the subfolders get is more than this flyout shows.
+        let tip = if choice == Choice::ForSubfolders {
+            Some(t!("sort.subfolders_desc").into_owned())
+        } else {
+            cut.then(|| label.clone())
+        };
+        let group = gpui::SharedString::from(selector.clone());
         let check_id = format!("{selector}-check");
         let text_id = format!("{selector}-text");
+        let check = crate::components::check_box(checked.into(), usable.then(|| group.clone()));
         div()
             .id(id)
             .debug_selector(move || selector)
-            .a11y(role, label.clone())
+            .a11y(gpui::Role::CheckBox, label.clone())
             .aria_toggled(crate::a11y::toggled(checked))
             .a11y_disabled(!usable)
             .when(
@@ -912,7 +804,8 @@ impl Explorer {
                 gpui::StatefulInteractiveElement::aria_active_descendant,
             )
             .when(ring, |d| d.shadow(crate::theme::focus_ring()))
-            .when(cut, |d| d.tooltip(crate::workspace::tooltip(label.clone())))
+            .when_some(tip, |d, tip| d.tooltip(crate::workspace::tooltip(tip)))
+            .group(group)
             .flex()
             .flex_none()
             .items_center()
@@ -923,16 +816,10 @@ impl Explorer {
             .rounded(theme::r_8())
             .when(!usable, |d| d.text_color(theme::text_disabled()))
             .child(
-                div().debug_selector(move || check_id).flex_none().child(
-                    svg()
-                        .path(Icon::Check.path())
-                        .size(theme::icon())
-                        .text_color(match (checked, usable) {
-                            (true, true) => theme::signal(),
-                            (true, false) => theme::text_disabled(),
-                            (false, _) => theme::clear(),
-                        }),
-                ),
+                div()
+                    .debug_selector(move || check_id)
+                    .flex_none()
+                    .child(check),
             )
             .child(
                 div()
@@ -940,7 +827,6 @@ impl Explorer {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .when(checked, |d| d.font_weight(theme::FW_STRONG))
                     .child(label),
             )
             .when(usable, |d| {
@@ -952,141 +838,131 @@ impl Explorer {
             })
     }
 
-    /// Ascending and Descending side by side, in a segmented control as wide as the names'
-    /// `room`; a name too long for its half ends in "…" and shows whole in a tooltip.
-    fn direction_buttons(
+    /// The groupings side by side: not grouped, by the sort's column, and "Other", which shows the
+    /// column grouped by when it is another and opens the submenu of them. Each is as wide as its
+    /// name asks for in the track's `room`; where they don't all fit they end in "…" and show
+    /// whole in a tooltip. `opener`: where "Other" is drawn while its submenu is open.
+    fn group_buttons(
         &self,
         room: Pixels,
         mark: &dyn Fn(Choice) -> Mark,
+        opener: &Rc<Cell<Bounds<Pixels>>>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // Each has half the track, less its padding and the gap between them.
-        let half = (room - theme::s_2() * 3.) * 0.5;
-        let buttons = [true, false].map(|ascending| {
-            let (key, label) = if ascending {
-                ("ascending", t!("settings.ascending"))
-            } else {
-                ("descending", t!("settings.descending"))
-            };
-            let choice = Choice::SortOrder(ascending);
-            let width =
-                super::details::text_width(window, &label, theme::fs_12(), FontWeight::NORMAL);
-            let tip = (width > half).then(|| label.to_string());
+        let grouping = self.group_choice();
+        let (off, by_sort) = (GroupPick::Off.label(), GroupPick::BySort.label());
+        let other = match grouping.by {
+            Some(column) if grouping.on => column_label(column),
+            _ => t!("menu.group_other"),
+        };
+        let cut = segments_width(&[&off, &by_sort, &other], true, window) > room;
+        let tip = |label: &str| cut.then(|| label.to_owned());
+        let named = [
+            (off, "group-off", Choice::GroupOff),
+            (by_sort, "group-by-sort", Choice::GroupBy(None)),
+        ]
+        .map(|(label, selector, choice)| {
+            let tip = tip(&label);
+            let on = self.sort_choice_on(choice, cx);
             super::viewopts::text_segment(
-                (
-                    ("sort-order", usize::from(ascending)).into(),
-                    format!("sort-{key}"),
-                    label,
-                ),
-                self.sort_choice_on(choice),
+                (selector.into(), selector.to_owned(), label),
+                on,
                 mark(choice),
                 theme::h_ctl_sm(),
                 cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.pick_choice(choice, window, cx);
                 }),
             )
-            .on_hover(Self::hovering(None, cx))
+            .flex_auto()
+            .px(theme::s_8())
+            .when(on, |d| d.bg(theme::segment_thumb_on_overlay()))
+            .on_hover(Self::hovering(false, cx))
             .when_some(tip, |d, tip| d.tooltip(crate::workspace::tooltip(tip)))
         });
-        crate::components::Segmented::new()
-            .into_div()
-            .debug_selector(|| "sort-direction".to_owned())
-            .flex_none()
-            .ml(names_left())
-            .mr(theme::s_8())
-            .mt(theme::s_2())
+        let open = self.sort_options.submenu.is_some();
+        let on = self.sort_choice_on(Choice::GroupOther, cx);
+        let turn = if open && self.sort_options.opens_left.get() {
+            std::f32::consts::PI
+        } else {
+            0.
+        };
+        let tip = tip(&other);
+        let other = super::viewopts::text_segment(
+            ("group-other".into(), "group-other".to_owned(), other),
+            on,
+            mark(Choice::GroupOther),
+            theme::h_ctl_sm(),
+            cx.listener(|this, _: &ClickEvent, _, cx| this.open_sort_submenu(false, cx)),
+        )
+        .a11y_open_close(open, cx.entity().downgrade(), |this, window, cx| {
+            this.toggle_sort_submenu_by_key(window, cx);
+        })
+        .flex_auto()
+        .relative()
+        .gap(theme::s_2())
+        .px(theme::s_8())
+        // Lit while its submenu is open, as a menu's row is.
+        .when(open && !on, |d| d.bg(theme::wash_strong()))
+        .when(on, |d| d.bg(theme::segment_thumb_on_overlay()))
+        .on_hover(Self::hovering(true, cx))
+        .when_some(tip, |d, tip| d.tooltip(crate::workspace::tooltip(tip)))
+        .when(open, |d| d.child(record_bounds(opener)))
+        .child(
+            svg()
+                .path(Icon::ChevronRight.path())
+                .size(theme::icon_sm())
+                .flex_none()
+                .text_color(theme::text_subtle())
+                .with_transformation(gpui::Transformation::rotate(gpui::radians(turn))),
+        );
+        wide_track("group-by")
+            .a11y(gpui::Role::Group, t!("menu.group_by"))
+            .children(named)
+            .child(other)
+            .into_any_element()
+    }
+
+    /// Where folders go, side by side in a word or two each; a tooltip has the name in full, as
+    /// Settings gives it.
+    fn folder_order_buttons(
+        &self,
+        mark: &dyn Fn(Choice) -> Mark,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let buttons = FOLDER_ORDERS.map(|order| {
+            let choice = Choice::FolderOrder(order);
+            let on = self.sort_choice_on(choice, cx);
+            super::viewopts::text_segment(
+                (
+                    ("folder-order", order as usize).into(),
+                    format!("folder-order-{}", folder_order_key(order)),
+                    folder_order_short(order),
+                ),
+                on,
+                mark(choice),
+                theme::h_ctl_sm(),
+                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.pick_choice(choice, window, cx);
+                }),
+            )
+            .flex_auto()
+            .px(theme::s_8())
+            .when(on, |d| d.bg(theme::segment_thumb_on_overlay()))
+            .on_hover(Self::hovering(false, cx))
+            .tooltip(crate::workspace::tooltip(
+                folder_order_label(order).into_owned(),
+            ))
+        });
+        wide_track("folder-order")
+            .a11y(gpui::Role::Group, t!("settings.folders"))
             .children(buttons)
             .into_any_element()
     }
 
-    /// The row that opens submenu `of`: its label, its current choice in grey and a chevron; read
-    /// as a combo box with that choice, open or not. The labels of both rows are as wide, so the
-    /// values start together. `opener`: where it is drawn while its submenu is open.
-    fn opener_row(
-        &self,
-        of: SortSubmenu,
-        widths: &Widths,
-        (claim, ring): Mark,
-        opener: &Rc<Cell<Bounds<Pixels>>>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let open = self.sort_options.submenu.is_some_and(|sub| sub.of == of);
-        let (label, value) = (of.label(), self.sort_submenu_value(of));
-        let cut = |text: &str, room: Pixels| {
-            super::details::text_width(window, text, theme::fs_14(), FontWeight::NORMAL) > room
-        };
-        let tip = if cut(&label, widths.label) {
-            Some(label.to_string())
-        } else {
-            cut(&value, widths.value).then(|| value.to_string())
-        };
-        let left = open && self.sort_options.opens_left.get();
-        let key = of.key();
-        let (label, value) = (label.into_owned(), value.into_owned());
-        div()
-            .id(("sort-submenu-row", of as usize))
-            .debug_selector(move || format!("sort-submenu-{key}"))
-            .a11y_combo_named(label.clone(), value.clone(), open)
-            .a11y_open_close(open, cx.entity().downgrade(), move |this, window, cx| {
-                this.toggle_sort_submenu_by_key(of, window, cx);
-            })
-            .when(
-                claim,
-                gpui::StatefulInteractiveElement::aria_active_descendant,
-            )
-            .when(ring, |d| d.shadow(crate::theme::focus_ring()))
-            .when_some(tip, |d, tip| d.tooltip(crate::workspace::tooltip(tip)))
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(theme::h_ctl_md())
-            .pl(names_left())
-            .pr(theme::s_8())
-            .rounded(theme::r_8())
-            .cursor_pointer()
-            // Lit while its submenu is open, as a menu's row is.
-            .when(open, |d| d.bg(theme::wash_strong()))
-            .when(!open, |d| d.hover(|s| s.bg(theme::wash())))
-            .on_hover(Self::hovering(Some(of), cx))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.open_sort_submenu(of, false, cx);
-            }))
-            .when(open, |d| d.child(record_bounds(opener)))
-            .child(
-                div()
-                    .debug_selector(move || format!("sort-submenu-{key}-label"))
-                    .flex_none()
-                    .w(widths.label)
-                    .truncate()
-                    .child(label),
-            )
-            .child(
-                div()
-                    .debug_selector(move || format!("sort-submenu-{key}-value"))
-                    .ml(value_gap())
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(theme::text_muted())
-                    .child(value),
-            )
-            .child(
-                div()
-                    .debug_selector(move || format!("sort-submenu-{key}-chevron"))
-                    .flex_none()
-                    .ml(theme::s_8())
-                    .mr(-(theme::icon() * CHEVRON_BLANK))
-                    .child(super::menu::submenu_chevron(left)),
-            )
-            .into_any_element()
-    }
-
-    /// The open submenu, beside its row (`opener`) on the side of the flyout (`flyout`) that has
-    /// room, its names as far into it as the flyout's are. Placed as it is drawn, once its size
-    /// and its row's place are known.
+    /// The open submenu, level with the segment that opens it (`opener`), on the side of the
+    /// flyout (`flyout`) that has room: the columns in a track as the flyout's, and the box for
+    /// folders apart. Placed as it is drawn, once its size and that segment's place are known.
     fn render_sort_submenu(
         &self,
         open: OpenSubmenu,
@@ -1095,45 +971,30 @@ impl Explorer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let rows_of: Vec<ChoiceRow> = match open.of {
-            SortSubmenu::Group => group_picks(offered)
-                .into_iter()
-                .map(ChoiceRow::group)
-                .collect(),
-            SortSubmenu::Folders => FOLDER_ORDERS.into_iter().map(ChoiceRow::folders).collect(),
-        };
-        // As wide as its longest name needs in bold, as a checked one is drawn.
-        let widest = rows_of
-            .iter()
-            .map(|row| {
-                super::details::text_width(window, &row.label, theme::fs_14(), theme::FW_STRONG)
-            })
-            .max()
-            .unwrap_or_default();
-        let around = theme::s_8() * 2. + names_left() + theme::s_8();
-        let width = (around + widest.ceil() + px(1.))
-            .clamp(theme::scaled_px(SUBMENU_W.0), theme::scaled_px(SUBMENU_W.1));
-        let mut rows: Vec<AnyElement> = Vec::with_capacity(rows_of.len() + 2);
-        for (ix, row) in rows_of.into_iter().enumerate() {
-            let choice = row.choice;
-            // Folders as a group of their own, a switch beside the choices.
-            if choice == Choice::FoldersOwnGroup {
-                rows.push(separator().into_any_element());
-            }
-            let mark = if open.keys {
-                self.flyout_mark(Some(ix), window)
+        let choices: Vec<Choice> = submenu_picks(offered).map(GroupPick::choice).collect();
+        let mark = |choice: Choice| {
+            if open.keys {
+                self.flyout_mark(choices.iter().position(|c| *c == choice), window)
             } else {
                 (false, false)
-            };
-            rows.push(
-                self.choice_row(row, mark, width - around, window, cx)
-                    .into_any_element(),
-            );
-            // Not grouped and by the sort's column, then the columns.
-            if choice == Choice::GroupBy(None) {
-                rows.push(separator().into_any_element());
             }
-        }
+        };
+        let own = ChoiceRow::group(GroupPick::FoldersOwn);
+        let columns = columns_width(column_labels(offered), window);
+        let width = panel_width(columns.max(box_width(&own.label, window)), SUBMENU_W);
+        let room = width - around_rows();
+        let cells = offered
+            .iter()
+            .map(|column| ChoiceRow::group(GroupPick::By(*column)));
+        // Where each is among them: `child_at`.
+        let rows: Vec<AnyElement> = vec![
+            self.columns_to_pick("group-columns", cells, room, &mark, window, cx)
+                .into_any_element(),
+            separator().into_any_element(),
+            // A switch beside the choices.
+            self.box_row(own, mark(Choice::FoldersOwnGroup), room, window, cx)
+                .into_any_element(),
+        ];
         let panel = surface(
             "sort-submenu",
             width,
@@ -1141,10 +1002,9 @@ impl Explorer {
             rows,
             window,
         )
-        .a11y(gpui::Role::Group, open.of.label())
+        .a11y(gpui::Role::Group, t!("menu.group_by"))
         .on_hover(cx.listener(|this, hovered: &bool, _, _| {
-            // The pointer made it into the submenu: the rows it crossed on the way don't
-            // close it.
+            // The pointer made it into the submenu: what it crossed on the way doesn't close it.
             if *hovered {
                 this.sort_options.hover = None;
             }
@@ -1152,7 +1012,7 @@ impl Explorer {
         let panel = if self.sort_options.open {
             panel
                 .with_animation(
-                    ("sort-submenu-in", open.of as usize),
+                    "sort-submenu-in",
                     crate::motion::menu_enter(),
                     crate::motion::fade_in,
                 )
@@ -1169,12 +1029,13 @@ impl Explorer {
     }
 }
 
-/// `panel`, a submenu, placed as it is drawn: beside the panel at `flyout` on the side with room
-/// (`crate::popup::place_in_window`, as a context menu's submenu goes), its first row on the row
-/// at `opener`, inside the window. Whether it went to the left goes to `opens_left`.
-/// Where the flyout and the row a submenu opens from were drawn, as the last frame laid them out.
+/// Where the flyout and the segment the submenu opens from were drawn, as the last frame laid them
+/// out.
 type DrawnAt = (Rc<Cell<Bounds<Pixels>>>, Rc<Cell<Bounds<Pixels>>>);
 
+/// `panel`, the submenu, placed as it is drawn: beside the panel at `flyout` on the side with room
+/// (`crate::popup::place_in_window`, as a context menu's submenu goes), its first row level with
+/// the segment at `opener`, inside the window. Whether it went to the left goes to `opens_left`.
 fn beside(panel: AnyElement, (flyout, opener): DrawnAt, opens_left: Rc<Cell<bool>>) -> AnyElement {
     canvas(
         move |_, window, cx| {
@@ -1189,8 +1050,10 @@ fn beside(panel: AnyElement, (flyout, opener): DrawnAt, opens_left: Rc<Cell<bool
                 cx,
             );
             let room = Bounds::new(gpui::Point::default(), viewport).inset(theme::s_8());
-            // Its rows are as far below its top as the flyout's are below its own.
-            let top = opener.get().top() - theme::s_8();
+            // The middle of its first row, below its padding and the track's edge, on the middle
+            // of the segment.
+            let above = theme::s_8() + theme::s_2() * 2. + theme::h_ctl_sm() * 0.5;
+            let top = opener.get().center().y - above;
             let (at, left) = crate::popup::place_in_window(flyout.get(), top, size, room);
             if opens_left.replace(left) != left {
                 // The chevron turns the next frame.
@@ -1205,43 +1068,6 @@ fn beside(panel: AnyElement, (flyout, opener): DrawnAt, opens_left: Rc<Cell<bool
     .into_any_element()
 }
 
-/// A panel of the flyout or of its submenu, `width` wide. Its rows scroll in `scroll` in a window
-/// too low for them.
-fn surface(
-    id: &'static str,
-    width: Pixels,
-    scroll: &ScrollHandle,
-    rows: Vec<AnyElement>,
-    window: &Window,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
-        .occlude()
-        .relative()
-        .w(width)
-        .max_h(window.viewport_size().height - theme::s_8() * 2.)
-        .p(theme::s_8())
-        .flex()
-        .flex_col()
-        .rounded(theme::r_12())
-        .bg(theme::overlay())
-        .shadow(theme::elev_3())
-        .text_size(theme::fs_14())
-        .text_color(theme::text())
-        .child(
-            div()
-                .id("rows")
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .gap(theme::s_2())
-                .overflow_y_scroll()
-                .track_scroll(scroll)
-                .children(rows),
-        )
-}
-
 /// Sets `at` to where its parent is drawn, as it is drawn.
 fn record_bounds(at: &Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement + use<> {
     let at = Rc::clone(at);
@@ -1252,18 +1078,12 @@ fn record_bounds(at: &Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement + use<> {
         .size_full()
 }
 
-/// The flyout's heading, where the names start.
-fn heading(text: Cow<'static, str>) -> AnyElement {
-    div()
-        .debug_selector(|| "sort-heading".to_owned())
+/// Places a heading over the track it names.
+fn over_track(heading: Div) -> AnyElement {
+    heading
         .flex_none()
-        .ml(names_left())
-        .pt(theme::s_4())
-        .min_w_0()
-        .truncate()
-        .text_size(theme::fs_12())
-        .text_color(theme::text_muted())
-        .child(text.into_owned())
+        .mx(theme::s_8())
+        .pt(theme::s_8())
         .into_any_element()
 }
 
@@ -1280,43 +1100,54 @@ fn separator() -> Div {
 mod tests {
     use super::*;
 
-    /// The "Group by" submenu's choices, in the keyboard's order, are the "Group by" list that
-    /// Settings' default grouping offers (#1748, #1749): one list for both.
+    /// The flyout's groupings and its submenu's, in the keyboard's order, are the "Group by" list
+    /// that Settings' default grouping offers (#1748, #1749): one list for both.
     #[test]
     fn the_flyout_and_settings_share_the_group_by_list() {
         let picks = group_picks(&SORT_COLUMNS);
-        let grouping = submenu_choices(SortSubmenu::Group, &SORT_COLUMNS);
+        assert_eq!(picks.len(), SORT_COLUMNS.len() + 3);
+        let grouping: Vec<Choice> = sort_choices(&SORT_COLUMNS, true)
+            .into_iter()
+            .filter(|c| matches!(c, Choice::GroupOff | Choice::GroupBy(_)))
+            .chain(submenu_picks(&SORT_COLUMNS).map(GroupPick::choice))
+            .collect();
         assert!(
             grouping
                 .iter()
-                .zip(&picks)
-                .all(|(choice, pick)| *choice == pick.choice()),
+                .copied()
+                .eq(picks.iter().map(|pick| pick.choice())),
             "the same entries in the same order"
         );
-        assert_eq!(picks.len(), SORT_COLUMNS.len() + 3);
-        assert_eq!(grouping.len(), picks.len());
-        assert!(grouping[0] == Choice::GroupOff && grouping[1] == Choice::GroupBy(None));
-        assert!(grouping[grouping.len() - 1] == Choice::FoldersOwnGroup);
     }
 
-    /// Each choice's row is the child of the scroll area that the keyboard scrolls into view:
-    /// counted past the heading, the lines and the direction buttons, which are one child.
+    /// Each choice's track or row is the child of the scroll area that the keyboard scrolls into
+    /// view: counted past the headings and the lines.
     #[test]
     fn the_keyboard_scrolls_to_the_row_it_is_on() {
         let columns = [SortColumn::Name, SortColumn::Size];
-        // Heading, Name, Size, the directions, a line, Group by, Folders.
-        let flyout: Vec<usize> = sort_choices(&columns)
-            .iter()
-            .enumerate()
-            .map(|(at, choice)| child_at(*choice, at))
+        let children =
+            |choices: Vec<Choice>| -> Vec<usize> { choices.into_iter().map(child_at).collect() };
+        // Heading with the directions, the columns, heading, the groupings, heading, where
+        // folders go, a line, the subfolders.
+        assert_eq!(
+            children(sort_choices(&columns, true)),
+            [0, 0, 1, 1, 3, 3, 3, 5, 5, 5, 7]
+        );
+        // The columns, a line, folders apart.
+        assert_eq!(
+            children(submenu_picks(&columns).map(GroupPick::choice).collect()),
+            [0, 0, 2]
+        );
+    }
+
+    /// The columns are rows of two for the keyboard, the last with one when they are odd, and the
+    /// choices around them are rows of their own.
+    #[test]
+    fn the_columns_are_rows_of_two() {
+        let choices = sort_choices(&SORT_COLUMNS[..3], false);
+        let starts: Vec<usize> = (0..choices.len())
+            .map(|at| super::super::sort_flyout::row_start(&choices, at))
             .collect();
-        assert_eq!(flyout, [0, 2, 3, 3, 5, 6]);
-        // None, Same as sort, a line, Name, Size, a line, folders apart.
-        let group: Vec<usize> = submenu_choices(SortSubmenu::Group, &columns)
-            .iter()
-            .enumerate()
-            .map(|(at, choice)| child_at(*choice, at))
-            .collect();
-        assert_eq!(group, [0, 1, 3, 4, 6]);
+        assert_eq!(starts, [0, 0, 2, 2, 4, 5, 5, 5, 8, 8, 8]);
     }
 }

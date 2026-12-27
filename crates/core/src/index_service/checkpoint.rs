@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Checkpoints: the latest journal positions and the changes since the build, saved now and
 //! then (and when quitting) so a restart resumes instead of rebuilding. Also the rules the index
 //! follows by now, when they changed since its build without a rebuild ([`super::align`]).
@@ -519,7 +523,7 @@ impl Shared {
             log::debug!("global search: {put} changes kept by path recorded again");
         }
         {
-            let mut current = self.delta.write();
+            let mut current = self.delta_mut();
             // Still this index's (nothing else installed one meanwhile).
             if current
                 .as_ref()

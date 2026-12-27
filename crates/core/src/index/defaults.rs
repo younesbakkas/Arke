@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Folders left out of the index by default: what changes all the time on any Windows PC and
 //! nobody searches for (temporary files, caches, browser profiles, Windows' own stores). Each rule
 //! is bound to a known system folder, so a folder of the user's own that happens to be named

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Linux's answers to the system queries (`platform/sys.rs`). Those defined or imported here are
 //! ported; the glob takes `unported/sys.rs`'s stand-ins for the rest, which the names here shadow.
 
@@ -10,6 +14,7 @@ pub(crate) use arke_platform::linux::gvfs_devices::Gvfs as SystemPortable;
 pub(crate) use arke_platform::linux::locale::{system_display_locale, ui_locale, user_locale_name};
 /// Remembered passwords: the desktop's keyring (Secret Service).
 pub(crate) use arke_platform::linux::secrets::SecretService as SystemSecrets;
+pub(crate) use arke_platform::linux::system::locale_encoding as ansi_encoding;
 /// Closes the descriptor of a ring of frames a video host handed over (`video_host.rs`).
 pub(crate) use arke_video::ring::close as close_shared_handle;
 
@@ -197,7 +202,16 @@ pub(crate) fn unlisted_fixed_roots(indexed: &[std::path::PathBuf]) -> Vec<std::p
 
 /// The mount points of the network shares (NFS, SMB, sshfs, WebDAV...) the user browses.
 pub(crate) fn network_drive_roots() -> Vec<std::path::PathBuf> {
-    arke_platform::linux::disks::network_roots(&arke_platform::paths::home())
+    let mut roots = arke_platform::linux::disks::network_roots(&arke_platform::paths::home());
+    // Shares gvfs mounted (Arke's own "Connect to a shared folder", or the desktop's): each is a
+    // folder of gvfs's one mount, which the mount table can't tell apart (#2214).
+    let gvfs = arke_platform::linux::gvfs_devices::gvfs_root();
+    for share in arke_platform::linux::smb::shares(&gvfs) {
+        if !roots.contains(&share.folder) {
+            roots.push(share.folder);
+        }
+    }
+    roots
 }
 
 /// Whether `path` is on a network mount, from the mount table alone.

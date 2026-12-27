@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Drawing the List view (#364; its geometry and keys are `explorer/flow.rs`).
 //!
 //! The list is a row of columns in an area that scrolls sideways; the vertical wheel scrolls it
@@ -6,16 +10,20 @@
 //! and what screen readers hear are the same. Only the columns in view are drawn: spacers before
 //! and after them keep the list as wide as all of them.
 
-use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use arke_core::Entry;
-use gpui::{AnyElement, Context, Pixels, Size, Window, canvas, div, point, prelude::*, px, size};
+use gpui::{
+    AnyElement, App, Context, FontWeight, Pixels, Size, Window, canvas, div, point, prelude::*, px,
+    size,
+};
 
-use super::super::flow::{self, Flow, Frame, Margins, WidthKey};
-use super::super::{Explorer, layout};
+use super::super::flow::{self, Flow, Frame, Margins, Names, WidthKey};
+use super::super::{Explorer, details, layout, tagging};
+use super::list::states_width;
 use super::list::{list_tail, scrollbar_gutter};
+use super::tag_marks::row_tags_width;
 use crate::theme;
 
 /// Sizes this close are the same: the area's size comes back from layout rounded to device pixels.
@@ -37,7 +45,7 @@ impl Explorer {
         // sideways scrollbar read too; only its sideways offset is used here.
         let handle = self.scroll.0.borrow().base_handle.clone();
         let asked = self.list_flow.reveal.take();
-        let (flow, scroll) = self.lay_out_flow(&entries, -handle.offset().x, asked, window);
+        let (flow, scroll) = self.lay_out_flow(&entries, -handle.offset().x, asked, window, cx);
         self.list_flow.set_laid(flow.clone());
         let offset = point(-scroll, Pixels::ZERO);
         if handle.offset() != offset {
@@ -46,8 +54,7 @@ impl Explorer {
         let shown = flow.shown(scroll, len);
         let first = shown.start * flow.rows;
         let end = (shown.end * flow.rows).min(len);
-        let tips = self.flow_tips(&entries, first..end, &flow, window);
-        let mut rows = self.render_rows(first..end, focused, tips, cx).into_iter();
+        let mut rows = self.render_rows(first..end, focused, cx).into_iter();
         let columns: Vec<AnyElement> = shown
             .clone()
             .map(|col| {
@@ -110,6 +117,7 @@ impl Explorer {
         scroll: Pixels,
         reveal: Option<(usize, gpui::ScrollStrategy)>,
         window: &Window,
+        cx: &App,
     ) -> (Flow, Pixels) {
         let view = self.list_flow.seen.get().unwrap_or_else(|| {
             let laid = self.list_bounds.get().size;
@@ -142,12 +150,18 @@ impl Explorer {
         };
         let gap = snap(flow::column_gap());
         let rows = flow::rows_in(view.height, row_h, margins);
+        // In a sync root every item has a state after its name, so every row has its room: only
+        // items with more than that one are measured besides the longest names.
+        let in_cloud = self.current_path().is_some_and(|here| self.in_cloud(here));
+        let common = usize::from(in_cloud);
         let key = WidthKey {
             extensions: self.display.show_extensions,
             text: theme::fs_14(),
             rows,
-            chrome: snap(self.flow_name_chrome()),
+            chrome: snap(self.flow_name_chrome() + states_width(common)),
             cap: snap(flow::max_cell(view.width, margins.left, gap)),
+            tags: tagging::tags_stamp(cx),
+            states: self.states_stamp(),
             gap,
         };
         let frame = Frame {
@@ -160,8 +174,26 @@ impl Explorer {
             let name = self.shown_name_of(entry);
             self.list_flow.known_width(&name).map(snap)
         };
+        // The tags after the names: none looked up in a folder where nothing is tagged.
+        let here = self
+            .current_path()
+            .and_then(|root| Self::folder_tags(root, cx));
+        let tag_text =
+            |text: &str| details::text_width(window, text, theme::fs_11(), FontWeight::NORMAL);
+        let extra = |entry: &Entry| {
+            let tags = here.as_ref().map_or(Pixels::ZERO, |here| {
+                row_tags_width(&here.of(&entry.name), here.names, tag_text)
+            });
+            let states = states_width(self.states_of(entry, in_cloud)) - states_width(common);
+            snap(tags) + snap(states)
+        };
+        let names = Names {
+            measure,
+            known,
+            extra,
+        };
         self.list_flow
-            .lay_out(entries, key, frame, scroll, reveal, measure, known)
+            .lay_out(entries, key, frame, (scroll, reveal), names)
     }
 
     /// What a row of the List view takes besides its name: its padding, the check box and icon
@@ -175,31 +207,6 @@ impl Explorer {
         let name = self.shown_name_of(entry);
         self.list_flow
             .name_width(&name, || name_width(window, &name))
-    }
-
-    /// Which items of `range` get a tooltip with their whole name: those cut off, only measured
-    /// in the columns where some name is ([`Flow::capped`]).
-    fn flow_tips(
-        &self,
-        entries: &[Entry],
-        range: Range<usize>,
-        flow: &Flow,
-        window: &Window,
-    ) -> Vec<bool> {
-        let chrome = self.flow_name_chrome();
-        let capped = |ix: usize| flow.capped(flow.column_of(ix));
-        if !range.clone().any(capped) {
-            return Vec::new();
-        }
-        range
-            .map(|ix| {
-                let room = flow.cell(flow.column_of(ix)) - chrome;
-                capped(ix)
-                    && entries
-                        .get(ix)
-                        .is_some_and(|entry| self.flow_name_width(entry, window) > room)
-            })
-            .collect()
     }
 
     /// Notes the size the area was drawn at. Laid out for another size (the first frame, the

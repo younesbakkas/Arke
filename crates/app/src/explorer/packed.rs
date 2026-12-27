@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What a pane does with files in archives that something wants on the disk (#515): they are
 //! unpacked to the download cache first, all in one pass, and the program gets those copies.
 
@@ -68,9 +72,14 @@ impl Explorer {
         self.with_copies(
             vec![path],
             false,
-            move |_, copies| match std::process::Command::new(&app).args(copies).spawn() {
-                Ok(_) => Ok(()),
-                Err(error) => Err(error.into()),
+            move |_, copies| {
+                let args = copies
+                    .iter()
+                    .map(|copy| arke_platform::terminal::argument(&app, copy.clone().into()));
+                match std::process::Command::new(&app).args(args).spawn() {
+                    Ok(_) => Ok(()),
+                    Err(error) => Err(error.into()),
+                }
             },
             cx,
         );

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! File system abstraction. All directory I/O goes through `Fs`, so tests can swap in
 //! `FakeFs` with delays or permanent hangs.
 //!
@@ -368,6 +372,15 @@ pub fn is_network_path(path: &Path) -> bool {
     }
 }
 
+/// Sets how the network shares of Windows' own file sharing are told from those of other network
+/// clients: `check` is given `\\server\share` or a drive (`Z:`), on a background thread. Only
+/// folders on Windows' own are asked what changed with the newer request that tells the details
+/// (see `winfs::share`).
+#[cfg(windows)]
+pub fn set_windows_share_check(check: fn(&Path) -> bool) {
+    crate::winfs::share::set_check(check);
+}
+
 /// Whether folders are listed the way they were before 0.14 (`ARKE_OLD_LISTING=1`): with
 /// `FindFirstFileExW` instead of by their handle, and not before their window is there. For a
 /// PC where the new way goes wrong, until that is fixed. Windows only; read once.
@@ -393,6 +406,27 @@ pub fn replace_file(path: &Path, tmp: &Path, bytes: impl AsRef<[u8]>) -> io::Res
     file.sync_all()?;
     drop(file);
     std::fs::rename(tmp, path)
+}
+
+/// Gives the file or folder at `path` the date of change `time`, for a copy that is to keep its
+/// original's. A folder's changes with everything put into it, so it gets its date last.
+/// Background threads only.
+pub fn set_modified(path: &Path, time: SystemTime) -> io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        /// Only the dates are written.
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+        /// What opening a folder takes.
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        options
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    #[cfg(not(windows))]
+    options.read(true);
+    options.open(path)?.set_modified(time)
 }
 
 /// Panics (debug builds) on file system calls from the UI thread.

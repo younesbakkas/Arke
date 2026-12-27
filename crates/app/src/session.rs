@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The last session: the tabs and place of every open window, kept as they change (in memory,
 //! written at the moments `session_state.rs` names), so "New windows open to: Last tabs" brings
 //! all of them back, like a browser.

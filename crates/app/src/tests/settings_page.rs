@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests: settings, the report card and the first-run card.
 
 use super::*;
@@ -406,7 +410,7 @@ fn settings_export_import_and_undo(cx: &mut TestAppContext) {
 
 /// Picks `path` in the file dialog that the backup card's Browse opens, and waits for the dialog
 /// (which runs off the UI thread) to be done.
-fn browse_to_import(cx: &mut VisualTestContext, shell: &FakeShell, path: PathBuf) {
+pub(super) fn browse_to_import(cx: &mut VisualTestContext, shell: &FakeShell, path: PathBuf) {
     shell.picks.lock().push(Some(path));
     press_as(cx, "Button", &t!("settings.browse"));
     wait_shell_in(cx, "the file dialog", || shell.picks.lock().is_empty());
@@ -958,6 +962,131 @@ fn browse_buttons_apply_the_chosen_file(cx: &mut TestAppContext) {
     assert_eq!(request.patterns, "*.exe");
 }
 
+/// "A folder you choose" for new windows (#1841) and new tabs (#781): picking it asks for the
+/// folder, and nothing changes when none is chosen; the folder stays for the next time.
+#[gpui::test]
+fn a_folder_of_your_choice_is_asked_for(cx: &mut TestAppContext) {
+    use crate::settings::{NewTabAction, StartLocation};
+    let p = |path: &str| PathBuf::from(path);
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let (_ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), r"C:\o");
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    settings_category(cx, &t!("settings.page_tabs_windows"));
+    // The first or the last of a list's few choices: the arrows stop there.
+    let list = |cx: &mut VisualTestContext, title: &str, key: &str| {
+        press_as(cx, "ComboBox", title);
+        for _ in 0..8 {
+            cx.simulate_keystrokes(key);
+        }
+        cx.simulate_keystrokes("enter");
+        super::dialog_keys::release(cx, "enter");
+        cx.run_until_parked();
+    };
+    let dialogs = || shell.pick_requests.lock().len();
+    let wait = |cx: &mut VisualTestContext, done: &dyn Fn(&crate::settings::Settings) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            cx.run_until_parked();
+            let now = settings(cx);
+            if done(&now) && shell.picks.lock().is_empty() {
+                return now;
+            }
+            assert!(Instant::now() < deadline, "the folder never arrived");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let start = t!("settings.start").into_owned();
+    let new_tab = t!("settings.new_tab").into_owned();
+
+    let before = settings(cx);
+    shell.picks.lock().push(None);
+    list(cx, &start, "down");
+    let after = wait(cx, &|_| dialogs() == 1);
+    assert_eq!(after.start_location, before.start_location, "cancelled");
+    assert!(shell.pick_requests.lock()[0].folders, "asks for a folder");
+
+    shell.picks.lock().push(Some(p(r"C:\mine")));
+    list(cx, &start, "down");
+    let now = wait(cx, &|s| s.start_folder.is_some());
+    assert_eq!(now.start_location, StartLocation::Folder);
+    assert_eq!(now.start_folder, Some(p(r"C:\mine")));
+    assert_eq!(now.new_tab, before.new_tab, "new tabs have their own");
+
+    shell.picks.lock().push(Some(p(r"C:\tabs")));
+    list(cx, &new_tab, "down");
+    let now = wait(cx, &|s| s.new_tab_folder.is_some());
+    assert_eq!(now.new_tab, NewTabAction::Folder);
+    assert_eq!(now.start_folder, Some(p(r"C:\mine")));
+
+    // Another choice and back: the folder is known, so nothing is asked.
+    let asked = dialogs();
+    list(cx, &start, "up");
+    assert_ne!(settings(cx).start_location, StartLocation::Folder);
+    list(cx, &start, "down");
+    assert_eq!(settings(cx).start_location, StartLocation::Folder);
+    assert_eq!(settings(cx).start_folder, Some(p(r"C:\mine")));
+    assert_eq!(dialogs(), asked);
+}
+
+/// #1408: the weights the chosen font comes in are listed under it and apply at once; another
+/// font starts at its regular weight, and one with a single weight offers none.
+#[gpui::test]
+fn the_font_can_be_heavier(cx: &mut TestAppContext) {
+    use crate::theme;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\o");
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    settings_category(cx, &t!("settings.appearance"));
+    let title = t!("settings.font_weight").into_owned();
+    let offered = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        super::screen::Screen::read(cx)
+            .with_role("ComboBox")
+            .find(|n| n.label() == title)
+            .map(|n| n.value().to_owned())
+    };
+    // Read on a thread of its own.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while offered(cx).as_deref() != Some("Regular") {
+        assert!(std::time::Instant::now() < deadline, "no weights");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    press_as(cx, "ComboBox", &title);
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("enter");
+    super::dialog_keys::release(cx, "enter");
+    assert_eq!(offered(cx).as_deref(), Some("Semibold"));
+    assert_eq!(settings(cx).font_weight, 600);
+    assert_eq!(theme::fw_text(), gpui::FontWeight(600.));
+    assert_eq!(
+        theme::ui_font_at(gpui::FontWeight::NORMAL).weight,
+        gpui::FontWeight(600.),
+        "text is measured as it is drawn"
+    );
+
+    let panel = ws
+        .read_with(cx, |ws, _| ws.settings_panel_for_test())
+        .expect("Settings is open");
+    panel.update(cx, |p, cx| {
+        p.set_fonts_for_test(&["Plain".to_owned()]);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    press_as(cx, "ComboBox", &t!("settings.font"));
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("enter");
+    super::dialog_keys::release(cx, "enter");
+    assert_eq!(offered(cx), None, "one weight is no choice");
+    let now = settings(cx);
+    assert_eq!((now.font.as_str(), now.font_weight), ("Plain", 400));
+    assert_eq!(theme::fw_text(), gpui::FontWeight::NORMAL);
+}
+
 /// Settings › About › Remove Arke: the confirmation opens over the page, "Keep my settings"
 /// toggles, and Esc closes it without removing anything.
 #[cfg(windows)]
@@ -1027,6 +1156,7 @@ fn welcome_tip_stays_in_the_corner_with_motion_on(cx: &mut TestAppContext) {
     fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
     let (_ws, cx) = setup_workspace(cx, fs, r"C:\o");
     cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(1000.)));
+    crate::motion::force_for_test(true);
     cx.update(|_, cx| {
         SettingsStore::global(cx).update(cx, |s, cx| {
             s.set_first_run_for_test(true);
@@ -1035,9 +1165,8 @@ fn welcome_tip_stays_in_the_corner_with_motion_on(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let bounds = cx
-        .debug_bounds("welcome-start")
+        .debug_bounds("welcome-skip")
         .expect("a first run opens the welcome page");
-    crate::motion::force_for_test(true);
     cx.simulate_click(bounds.center(), gpui::Modifiers::none());
     for wait in [0, 50, 400] {
         cx.executor().advance_clock(Duration::from_millis(wait));
@@ -1051,6 +1180,29 @@ fn welcome_tip_stays_in_the_corner_with_motion_on(cx: &mut TestAppContext) {
         );
     }
     crate::motion::force_for_test(false);
+}
+
+/// While the settings file can't be read, a note in the corner says that nothing is saved, in
+/// place of the others there, until it is closed.
+#[gpui::test]
+fn a_note_says_that_settings_are_not_saved(cx: &mut TestAppContext) {
+    use crate::settings::SettingsStore;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    let (_ws, cx) = setup_workspace(cx, fs, r"C:\o");
+    assert!(cx.debug_bounds("unsaved-note").is_none());
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| {
+            s.unsaved_note = true;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("unsaved-note").is_some());
+    let close = cx.debug_bounds("unsaved-note-close").expect("drawn");
+    cx.simulate_click(close.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("unsaved-note").is_none());
 }
 
 /// Settings › File operations › Copy and move: the dropdown for a drag with no key held opens on

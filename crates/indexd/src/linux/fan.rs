@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! fanotify, reporting folders by handle and items by name (`FAN_REPORT_DFID_NAME`): what the
 //! service follows a whole file system with. Needs `CAP_SYS_ADMIN`.
 //!

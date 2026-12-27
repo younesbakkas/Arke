@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! A place inside an archive file, as a path.
 //!
 //! Like a server's URL ([`crate::remote`]), it travels through Arke as an ordinary `PathBuf`, so

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests: the path bar: typed paths, suggestions, its menu and commands.
 
 use super::*;
@@ -147,6 +151,43 @@ fn path_bar_suggests_folders(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     wait_until(cx, &view, "go", loaded(r"C:\p\Docs"));
     assert!(!super::path_bar::editing_path(cx));
+}
+
+/// #2571: Tab after a folder's whole name goes on into it, listing what's in it, rather than
+/// moving to the next button, or completing a longer name that starts the same.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn tab_after_a_whole_name_goes_on_into_the_folder(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        r"C:\p",
+        vec![dir("Docs"), dir("Docs (old)"), dir("Offline")],
+    );
+    fs.insert_dir(r"C:\p\Docs", vec![dir("letters")]);
+    fs.insert_dir(r"C:\p\Offline", vec![dir("cache")]);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\p");
+    wait_until(cx, &view, "load", loaded(r"C:\p"));
+    cx.simulate_keystrokes("ctrl-l");
+    cx.simulate_input(r"C:\p\offline");
+    wait_until(cx, &view, "the folder is listed", |v| {
+        v.suggestions_from() == Some(Path::new(r"C:\p"))
+    });
+    cx.simulate_keystrokes("tab");
+    assert_eq!(view.update(cx, |v, cx| v.path_text(cx)), r"C:\p\Offline\");
+    wait_until(cx, &view, "what's in it", |v| {
+        v.suggestion_names() == ["cache"]
+    });
+
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input(r"C:\p\docs");
+    wait_until(cx, &view, "the longer name", |v| {
+        v.suggestion_names() == ["Docs (old)"]
+    });
+    cx.simulate_keystrokes("tab");
+    assert_eq!(view.update(cx, |v, cx| v.path_text(cx)), r"C:\p\Docs\");
+    wait_until(cx, &view, "what's in it", |v| {
+        v.suggestion_names() == ["letters"]
+    });
 }
 
 /// Ctrl+Shift+C copies selected paths quoted, one per line, or the current folder if nothing is

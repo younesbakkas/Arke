@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Settings › Tabs and windows › Tabs, and Sidebar and Home: where the tabs go and what opening
 //! and closing them does, and how the sidebar behaves. Which of its sections show, and in what
 //! order, is arranged in the sidebar itself (`layout.rs`, R-10). The Recycle Bin among the
@@ -10,8 +14,9 @@ use std::borrow::Cow;
 use gpui::{AnyElement, Context};
 use rust_i18n::t;
 
-use super::rows::{card, choice, needs, sub_row, switch};
-use super::{Page, SettingsPanel};
+use super::rows::{card, choice, choice_with, needs, sub_row, switch};
+use super::startup::{folder_row, unless_folder};
+use super::{Browse, Page, SettingsPanel};
 use crate::assets::Icon;
 use crate::settings::{HomePart, LastTabAction, NewTabAction, SidebarSection, TabLayout};
 
@@ -74,7 +79,7 @@ fn opens_home(home: bool, name: Cow<'static, str>) -> Cow<'static, str> {
 }
 
 /// What Ctrl+T does (#90). `home`: there is a Home.
-pub(super) fn new_tab_options(home: bool) -> [(NewTabAction, Cow<'static, str>); 4] {
+pub(super) fn new_tab_options(home: bool) -> [(NewTabAction, Cow<'static, str>); 5] {
     [
         (NewTabAction::GoToFolder, t!("settings.new_tab_box")),
         (
@@ -82,7 +87,8 @@ pub(super) fn new_tab_options(home: bool) -> [(NewTabAction, Cow<'static, str>);
             opens_home(home, t!("settings.new_tab_home")),
         ),
         (NewTabAction::ThisPc, t!("settings.new_tab_this_pc")),
-        (NewTabAction::CurrentFolder, t!("settings.new_tab_here")),
+        (NewTabAction::CurrentFolder, t!("cmd.new_tab")),
+        (NewTabAction::Folder, t!("settings.chosen_folder")),
     ]
 }
 
@@ -91,13 +97,28 @@ pub(super) fn new_tab(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElemen
         Icon::TabNew,
         t!("settings.new_tab"),
         None,
-        choice(
+        choice_with(
             "new-tab",
             &new_tab_options(p.s.home_on()),
             p.s.new_tab,
-            |st, v| st.new_tab = v,
+            unless_folder(
+                (NewTabAction::Folder, p.s.new_tab_folder.is_some()),
+                Browse::NewTabFolder,
+                |st, v| st.new_tab = v,
+                p.ui,
+            ),
+            None,
             p.ui,
         ),
+    )
+}
+
+pub(super) fn new_tab_folder(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElement {
+    folder_row(
+        "new-tab-folder",
+        p.s.new_tab_folder.as_deref(),
+        Browse::NewTabFolder,
+        cx,
     )
 }
 

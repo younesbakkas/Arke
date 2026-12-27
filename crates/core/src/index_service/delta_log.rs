@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! `index.delta`: what changed since the saved index was built, kept as a log that only grows
 //! between merges. Each save appends what changed since the one before (the records of the
 //! changes put into the delta and taken out of it, by id, the journal positions, the rules when

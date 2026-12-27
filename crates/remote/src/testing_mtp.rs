@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! A fake phone for tests (#292, #737): devices and their files in memory, behind the same
 //! [`Portable`] trait the WPD backend implements, so everything above it is tested without a
 //! phone. It behaves as a device does: it refuses what its [`Access`] doesn't allow, announces a
@@ -664,7 +668,9 @@ mod tests {
         assert_eq!(remotes.read_head(&photo, 4).unwrap(), b"jpeg");
         let tmp_dir = tempfile::tempdir().unwrap();
         let dest = tmp_dir.path().join("copy.jpg");
-        remotes.download_file(&photo, &dest, &NoProgress).unwrap();
+        remotes
+            .download_file(&photo, &dest, entry.modified, &NoProgress)
+            .unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"jpeg bytes");
     }
 

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The names a rename of several items gives them, as File Explorer names them (#1173): all the
 //! typed name when no two share an extension, since they can't clash; else every one numbered,
 //! from 1 within each extension. Extensions are told apart as the file system does, ignoring
@@ -65,19 +69,17 @@ impl BatchRename {
         let items = items
             .into_iter()
             .map(|(row, ext, is_dir)| {
+                let path = dir.join(&*row);
                 let parent = tree::parent(&row).unwrap_or_default();
                 let folder = known.get(parent).copied().unwrap_or_else(|| {
-                    folders.push(if parent.is_empty() {
-                        dir.to_path_buf()
-                    } else {
-                        dir.join(parent)
-                    });
+                    // The path's own: a search hit's row at the top of a drive says "C:" only.
+                    folders.push(path.parent().unwrap_or(dir).to_path_buf());
                     known.insert(parent.to_owned(), folders.len() - 1);
                     folders.len() - 1
                 });
                 Item {
-                    path: dir.join(&*row),
                     row,
+                    path,
                     folder,
                     ext,
                     is_dir,

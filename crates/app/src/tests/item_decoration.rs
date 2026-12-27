@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests: an item looks the same whatever view draws it. One table of items (hidden,
 //! protected, dot name, cut, shortcut, link, folder with an icon of its own, known folder, each
 //! cloud state, long name, program) goes through every view, and each draws the same marks of
@@ -28,8 +32,6 @@ struct Room {
     app: bool,
     /// The folder's cloud states.
     cloud: bool,
-    /// Names are cut off at the view's own width, so a long one has a tooltip.
-    tooltip: bool,
 }
 
 /// Every item of the table: its entry, its name as shown while extensions are hidden, and its
@@ -117,7 +119,7 @@ fn table() -> Vec<(Entry, String, &'static [&'static str])> {
         row(
             file(&format!("{long}.txt"), REPARSE),
             &long,
-            &["icon: type", "cloud: Local", "app badge", "tooltip"],
+            &["icon: type", "cloud: Local", "app badge"],
         ),
     ]
 }
@@ -131,7 +133,7 @@ fn expected(room: Room) -> drawn::Drawn {
                 .iter()
                 .filter(|mark| match **mark {
                     "app badge" => room.app,
-                    "tooltip" => room.tooltip,
+
                     mark => room.cloud || !mark.starts_with("cloud: "),
                 })
                 .map(|mark| (*mark).to_owned())
@@ -154,7 +156,9 @@ fn open(cx: &mut TestAppContext) -> (Entity<Explorer>, &mut VisualTestContext) {
     fs.insert_dir(DIR, table().into_iter().map(|(entry, ..)| entry).collect());
     for (entry, ..) in table() {
         if entry.is_dir_like() {
-            fs.insert_dir(Path::new(DIR).join(&*entry.name), vec![file("in.txt", 1)]);
+            // Only a folder inside: with a file, the folder's icon would show that.
+            let inside = Entry::new("in", EntryKind::Dir, 0, None, 0);
+            fs.insert_dir(Path::new(DIR).join(&*entry.name), vec![inside]);
         }
     }
     fs.set_content(
@@ -244,12 +248,6 @@ fn show(view: &Entity<Explorer>, cx: &mut VisualTestContext, mode: ViewMode) {
 const ROW: Room = Room {
     app: false,
     cloud: true,
-    tooltip: false,
-};
-/// A row in a column of a fixed width.
-const COLUMN: Room = Room {
-    tooltip: true,
-    ..ROW
 };
 /// A tile.
 const TILE: Room = Room { app: true, ..ROW };
@@ -266,7 +264,7 @@ fn details_draws_every_mark(cx: &mut TestAppContext) {
 fn the_list_view_draws_every_mark(cx: &mut TestAppContext) {
     let (view, cx) = open(cx);
     show(&view, cx, ViewMode::List);
-    draws_the_table(cx, COLUMN);
+    draws_the_table(cx, ROW);
 }
 
 #[gpui::test]
@@ -418,7 +416,7 @@ fn search_results_have_check_boxes(cx: &mut TestAppContext) {
 fn both_columns_draw_every_mark(cx: &mut TestAppContext) {
     let (view, cx) = open(cx);
     show(&view, cx, ViewMode::Columns);
-    draws_the_table(cx, COLUMN);
+    draws_the_table(cx, ROW);
     let inside = r"C:\deco\covers zq";
     view.update(cx, |v, cx| {
         v.navigate(PathBuf::from(inside), NavKind::New, cx);
@@ -430,7 +428,7 @@ fn both_columns_draw_every_mark(cx: &mut TestAppContext) {
     });
     let room = Room {
         cloud: false,
-        ..COLUMN
+        ..ROW
     };
     draws_the_table(cx, room);
 }

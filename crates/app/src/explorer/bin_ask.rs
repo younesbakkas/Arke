@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Items of a delete that don't fit the Recycle Bin (#1132): the user is asked about them before
 //! anything of the delete moves, so a no leaves all of it.
 //!

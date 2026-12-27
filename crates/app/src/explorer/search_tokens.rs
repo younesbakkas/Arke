@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The search box's conditions as tokens: the Type, Size and Date terms (`type:image`,
 //! `size:>1mb`, `dm:thisweek`, `ext:pdf`...) sit in the box before the text typed, so the box
 //! alone says what the pane is searched for, with its scope on the right. The pane row has

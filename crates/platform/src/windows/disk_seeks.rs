@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Whether a volume's disk seeks (a spinning disk, where two reads at once send its head back and
 //! forth). One query that every caller goes through: the turns thumbnails and folder sizes take on
 //! a spinning disk, fast copy's choice to read side by side, the order the search index reads

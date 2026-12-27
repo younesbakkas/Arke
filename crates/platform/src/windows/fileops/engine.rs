@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Running an operation through `IFileOperation`, the copy engine: queuing its items, the flags
 //! that keep the engine from asking about names Arke has settled, what is done here instead of
 //! by the engine (paths past `MAX_PATH`), and turning what the progress sink recorded into

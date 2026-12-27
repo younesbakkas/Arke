@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Back/forward navigation history.
 
 use std::path::{Path, PathBuf};
@@ -83,6 +87,11 @@ impl History {
     /// How many steps back there are: the position of the current location in the history.
     pub const fn depth(&self) -> usize {
         self.back.len()
+    }
+
+    /// How many steps forward there are.
+    pub const fn forward_depth(&self) -> usize {
+        self.forward.len()
     }
 
     /// Location a back navigation would open.

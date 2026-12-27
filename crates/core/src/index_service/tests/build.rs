@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Tests of rebuilds: first builds, incremental rewalks, what is skipped, and why each started.
 
 use std::time::SystemTime;
@@ -457,6 +461,48 @@ fn a_rebuild_past_its_memory_budget_keeps_the_index() {
     assert_eq!(found(&svc, "f49999.txt"), [r"C:\Users\me\f49999.txt"]);
 }
 
+/// The status never waits for what holds the index or its changes: the UI thread asks for it
+/// while a thread at low I/O priority records changes, which can take seconds on a busy disk.
+#[test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn the_status_does_not_wait_for_changes_being_recorded() {
+    let me = Path::new(r"C:\Users\me");
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        me,
+        vec![Entry::new("report.docx", EntryKind::File, 1, None, 0)],
+    );
+    let svc = IndexService::start(Arc::clone(&fs) as Arc<dyn Fs>, opts(None), || {});
+    wait("index built", || ready(&svc));
+    let before = svc.status().count.unwrap();
+    fs.add_file(me, "new.txt", 1);
+    fs.emit(
+        Path::new(r"C:\"),
+        &WatchEvent::Changed(vec![me.join("new.txt")]),
+    );
+    wait("the new file counted", || {
+        svc.status().count == Some(before + 1)
+    });
+
+    let recording = svc.shared.delta.write();
+    let installing = svc.shared.index.write();
+    let status = std::thread::scope(|scope| {
+        let (tx, rx) = flume::bounded(1);
+        let svc = &svc;
+        scope.spawn(move || tx.send(svc.status()));
+        let status = rx.recv_timeout(Duration::from_secs(5));
+        // So that one that waits ends too.
+        drop(installing);
+        drop(recording);
+        status
+    });
+    assert_eq!(
+        status.map(|s| s.count),
+        Ok(Some(before + 1)),
+        "answered while both locks were held"
+    );
+}
+
 /// Every rebuild carries its reason (it goes into the log line): first build, too many
 /// changes at once, asked for, settings changed. Too many changes since the build no longer
 /// rebuild: they are folded into the index without walking.
@@ -499,7 +545,8 @@ fn rebuilds_say_why() {
         assert_eq!(svc.shared.delta.read().as_ref().map(|d| d.len()), Some(0));
         assert_eq!(found(&svc, "note-20.txt"), [r"C:\Users\me\note-20.txt"]);
 
-        // More than BURST_MAX at once: rebuilt.
+        // More than BURST_MAX at once, long after the last build: rebuilt.
+        *svc.shared.last_build.lock() = None;
         let burst: Vec<PathBuf> = (0..=BURST_MAX)
             .map(|i| {
                 let name = format!("burst-{i}.txt");

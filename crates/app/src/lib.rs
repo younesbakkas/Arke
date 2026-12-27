@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Arke: a file explorer for Windows that never hangs.
 //!
 //! Usage:
@@ -25,6 +29,8 @@
 //!   arke --video-host           (internal) hidden process playing Quick Look's videos, see `video_host.rs`
 //!   arke --phone-host           (internal) hidden process reaching phones and other portable
 //!                               devices, see `phone_host.rs`
+//!   arke --overlay-host         (internal) hidden process asking a program for its marks on files,
+//!                               see `platform/windows/overlay_host.rs`
 //!   arke --pick-file            (internal) one file dialog for Settings, see `platform/src/windows/picker.rs`
 //!   arke --admin-helper         (internal, Linux, started by pkexec as root) runs one operation as
 //!                               administrator, see `platform/linux/admin.rs`
@@ -86,15 +92,18 @@ mod cli;
 mod cloud_places;
 mod commands;
 mod crashlog;
+mod custom_commands;
 #[cfg(feature = "demo-devices")]
 mod demo_phone;
 mod disk_turns;
 mod drive_check;
+mod drive_looks;
 mod droppable;
 mod explorer;
 mod external;
 mod file_icons;
 mod finish_first;
+mod folder_icon;
 mod folder_views;
 mod follow_settings;
 mod frame_probe;
@@ -105,13 +114,13 @@ mod home;
 #[cfg(windows)]
 mod host_pipe;
 mod instance;
+mod json_store;
 mod key_reorder;
 mod known_places;
 mod layout;
 #[cfg(windows)]
 mod legacy_tools;
 mod localized;
-mod locked_drives;
 mod low_memory;
 mod media;
 mod media_budget;
@@ -133,6 +142,7 @@ mod palette;
 mod phone_host;
 // Where Arke keeps its files; part of the platform layer (`platform/src/paths.rs`)
 use platform::paths;
+mod pick_file;
 mod place_names;
 mod platform;
 mod prefs;
@@ -157,11 +167,14 @@ mod shell;
 mod shell_host;
 mod spring;
 mod startup_wait;
+mod system_look;
+mod tags;
 mod texts;
 #[cfg(windows)]
 mod thumb_host;
 mod touch_hold;
 mod tray;
+mod type_facts;
 mod ui_stall;
 #[cfg(windows)]
 mod uninstall;
@@ -173,6 +186,7 @@ mod video_host;
 mod whats_new;
 mod window_place;
 mod workspace;
+mod workspace_icon;
 
 #[cfg(test)]
 mod tests;
@@ -198,7 +212,8 @@ use crate::app_windows::open_explorer;
 use crate::assets::Assets;
 use crate::bench::Bench;
 use crate::child_hosts::{
-    prewarm_shell_host, run_phone_host, run_shell_host, run_thumb_host, run_video_host,
+    prewarm_shell_host, run_overlay_host, run_phone_host, run_shell_host, run_thumb_host,
+    run_video_host,
 };
 use crate::cli::{Args, BenchArg, edit_label, parse_args, text_args};
 use crate::explorer::Services;
@@ -277,7 +292,9 @@ pub fn run() -> std::process::ExitCode {
     let mut args = parse_args();
     // As the folder handler the shell hands over every folder, virtual ones included: what Arke
     // can't show goes to Explorer right away, before anything is initialized.
-    if let Some(target) = args.path.as_deref().and_then(Path::to_str) {
+    // Not a place Arke wrote itself for a new window of its own (`instance::PLACE_ARG`).
+    let asked = args.path.as_deref().filter(|_| !args.own_place);
+    if let Some(target) = asked.and_then(Path::to_str) {
         // A Linux desktop hands its file manager GIO's URIs too (`trash:///`, `sftp://`).
         #[cfg(target_os = "linux")]
         let route = arke_core::takeover::route_desktop_uri(target)
@@ -352,14 +369,41 @@ fn hand_to_explorer(target: &str) {
     }
 }
 
+/// Once the resident Arke has `path` to show: a print server goes to File Explorer too (#2142),
+/// as from Arke's COM class (`folder_com.rs`). Asked on a thread of its own, as this one is
+/// marked as the UI thread.
+#[cfg(windows)]
+fn hand_over_print_server(path: &Path) {
+    std::thread::scope(|scope| {
+        let ask = || {
+            let probe = platform::sys::SystemNetProbe;
+            open_request::hand_over_print_server(&probe, path, hand_to_explorer);
+        };
+        // Ignored: had it failed, Arke's window would still be there with the server.
+        let _ = scope.spawn(ask).join();
+    });
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "Startup order (args, handoff to the resident process, window, settings-driven pieces) reads best top to bottom in one place"
 )]
 fn app_main(mut args: Args) {
-    if run_shell_host() || run_thumb_host() || run_video_host() || run_phone_host() {
+    if run_shell_host()
+        || run_thumb_host()
+        || run_video_host()
+        || run_phone_host()
+        || run_overlay_host()
+    {
         return;
     }
+    // Shift+click on Arke's taskbar button starts another copy with nothing to open: the Arke
+    // running opens a new window for it, as File Explorer does, not a tab (#1833). Read first,
+    // while the key may still be held.
+    let shift_started = args.path.is_none()
+        && args.page.is_none()
+        && args.search.is_none()
+        && platform::sys::shift_down();
     // Launched by the old version (auto-update): wait for it to exit before taking over residency.
     update::wait_for_previous(&text_args());
     let started_at = Instant::now();
@@ -380,6 +424,8 @@ fn app_main(mut args: Args) {
     // From here any filesystem call on this thread trips a debug assertion.
     arke_core::fs::mark_ui_thread();
     arke_core::archive::set_free_space(platform::sys::free_space);
+    #[cfg(windows)]
+    arke_core::fs::set_windows_share_check(platform::sys::is_windows_share);
 
     // Relative paths resolve against the launching process's cwd, so make them absolute before
     // handing off. std::path::absolute is string handling only (GetFullPathNameW) and never touches
@@ -478,12 +524,16 @@ fn app_main(mut args: Args) {
                 bench_out: args.bench_out.clone(),
                 launched_unix_ms,
                 page: args.page,
-                new_window: args.new_window,
+                new_window: args.new_window || shift_started,
                 from_handler: false,
             })
         };
         match hand_off(&request) {
             HandOff::Done => {
+                #[cfg(windows)]
+                if let Some(server) = args.path.as_deref() {
+                    hand_over_print_server(server);
+                }
                 // A "Show in folder" caller may still be selecting: stay until the stand-in
                 // shell window is done.
                 if let Some(linger) = linger {
@@ -628,10 +678,18 @@ fn app_main(mut args: Args) {
             shell: Arc::new(shell.with_archives(archives)),
             remotes,
         };
+        // What is tagged, next to the settings file; benchmarks keep it in memory only
+        if bench.is_some() {
+            tags::TagStore::init(None, None, cx);
+        } else {
+            let disk = (Arc::clone(&services.fs), Arc::clone(&services.shell));
+            tags::TagStore::init(tags::default_path(), Some(disk), cx);
+        }
         // The integration API (`api.rs`): `WM_COPYDATA` to any window, and the resident pipe.
         let api_queue = start_api(cx, &services);
         if bench.is_none() {
             follow_drive_removals(cx, &services);
+            recycle_bin::follow_bin_held(Arc::clone(&services.shell), Arc::clone(&services.fs), cx);
         }
         if resident && bench.is_none() {
             install_tray(cx, &services, &store);
@@ -752,11 +810,10 @@ fn app_main(mut args: Args) {
             platform::sys::warm_up_recycle_bin();
             // How pinned Windows commands looked, for the first menu (#278), and what the menus
             // had.
-            let pinned = settings::SettingsStore::global(cx)
-                .read(cx)
-                .settings
-                .menu_pinned
-                .clone();
+            let settings = &settings::SettingsStore::global(cx).read(cx).settings;
+            let own = custom_commands::keys(&settings.commands).into_iter();
+            let mut pinned = settings.menu_pinned.clone();
+            pinned.extend(own.map(str::to_owned));
             let _ = std::thread::Builder::new()
                 .name("menu-icons-load".into())
                 .spawn(move || {

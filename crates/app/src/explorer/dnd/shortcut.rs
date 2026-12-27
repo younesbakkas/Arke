@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Where the shortcuts a drag comes over lead (#1786): a shortcut to a folder takes drops as that
 //! folder does (the drop policy's "Shortcuts").
 //!

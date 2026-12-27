@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The small services Arke asks of the system: how kindly its threads and process treat the CPU
 //! and disk, its memory use, the power and network state that decide whether background work
 //! runs, a crash hook, the desktop's input and accent settings, and legacy text encodings.
@@ -981,7 +985,7 @@ fn encoding_of(charset: &str) -> Option<&'static encoding_rs::Encoding> {
 }
 
 /// The encoding the user's locale uses, when it isn't UTF-8.
-fn locale_encoding() -> Option<&'static encoding_rs::Encoding> {
+pub fn locale_encoding() -> Option<&'static encoding_rs::Encoding> {
     static ENCODING: OnceLock<Option<&'static encoding_rs::Encoding>> = OnceLock::new();
     *ENCODING.get_or_init(|| {
         let var = |name: &str| std::env::var(name).ok();

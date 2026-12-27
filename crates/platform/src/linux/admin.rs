@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! "Continue as administrator" on Linux (#586): the helper that runs an operation as root, and
 //! what Arke and it say to each other. The app starts it through `pkexec` (polkit asks for the
 //! password, `crates/app/src/platform/linux/admin.rs`); it is Arke's own program started with
@@ -59,6 +63,17 @@ use crate::error::PlatformError;
 use crate::types::{
     FileOp, Holder, ItemFailure, Landing, OpOutcome, OpProgress, Placed, Seen, SettledOp,
 };
+
+/// The refusal, when `folder`'s permissions keep the user from making anything in it; `None` when
+/// they don't, and when it can't be told. Writes nothing.
+pub fn refuses_new(folder: &Path) -> Option<io::Error> {
+    let name = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `name` is NUL-terminated and lives for the call; `access` only reads.
+    if unsafe { libc::access(name.as_ptr(), libc::W_OK | libc::X_OK) } == 0 {
+        return None;
+    }
+    Some(io::Error::last_os_error()).filter(|e| e.kind() == io::ErrorKind::PermissionDenied)
+}
 
 /// The argument that starts Arke's program as the helper (and as nothing else, under `pkexec`).
 pub const HELPER_ARG: &str = "--admin-helper";

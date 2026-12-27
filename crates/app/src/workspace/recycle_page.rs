@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Recycle Bin page. Opened from its row in the sidebar's pinned list; replaces the panes, like Settings.
 //! The page itself is in `recycle_bin.rs`; this handles open/close, the top bar, and yielding on navigation.
 
@@ -120,6 +124,22 @@ impl Workspace {
     pub(super) fn recycle_focus(&self, cx: &App) -> Option<gpui::FocusHandle> {
         use gpui::Focusable as _;
         self.pages.recycle.as_ref().map(|p| p.view.focus_handle(cx))
+    }
+
+    /// Whether the keyboard is in the command bar of the page the active tab shows (#1042).
+    pub(super) fn recycle_bar_held(&self, window: &Window, cx: &App) -> bool {
+        let page = self.pages.recycle.as_ref();
+        page.is_some_and(|p| self.shows(&p.owner) && p.view.read(cx).bar_held(window))
+    }
+
+    /// Puts the keyboard in that command bar; whether the active tab shows the page.
+    pub(super) fn focus_recycle_bar(&self, window: &mut Window, cx: &mut App) -> bool {
+        let shown = self.pages.recycle.as_ref().filter(|p| self.shows(&p.owner));
+        let Some(page) = shown else {
+            return false;
+        };
+        page.view.update(cx, |bin, cx| bin.focus_bar(window, cx));
+        true
     }
 
     /// Whether the page has notices of its own up.
@@ -273,7 +293,7 @@ impl Workspace {
                 .children(Self::page_lead(cx))
                 .children(middle)
                 .when(!pinned, |d| d.child(pin()))
-                .children(Self::page_caption(window, cx))
+                .children(self.page_caption(window, cx))
         });
         Some(
             div()

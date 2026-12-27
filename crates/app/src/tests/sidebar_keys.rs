@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests for the keyboard in the sidebar, F6 between the parts of the window and Tab and
 //! Shift+Tab between its stops (`workspace/sidebar_keys.rs`, #322): a screen reader user couldn't
 //! reach the sidebar at all, not even to switch drives.
@@ -117,7 +121,7 @@ pub(super) fn keyboard_stop(cx: &mut VisualTestContext) -> String {
     if holder.made_as("sidebar") {
         return "sidebar".to_owned();
     }
-    if holder.made_as("pane-row") {
+    if holder.made_as("pane-row") || holder.made_as("recycle-commands") {
         let on = screen
             .focused()
             .filter(|n| n.id() != holder.id())
@@ -137,6 +141,9 @@ pub(super) fn keyboard_stop(cx: &mut VisualTestContext) -> String {
             .filter(|n| n.made_as("file-list"))
             .position(|n| n.id() == holder.id());
         return pane.map_or_else(|| "none".to_owned(), |pane| format!("list{pane}"));
+    }
+    if holder.made_as("tag-list") || holder.ancestors().iter().any(|n| n.made_as("tag-list")) {
+        return "tags".to_owned();
     }
     if holder.role() == "TextInput" {
         let above = holder.ancestors();
@@ -159,6 +166,7 @@ pub(super) fn keyboard_region(cx: &mut VisualTestContext) -> &'static str {
         "sidebar" => "sidebar",
         "path" => "path",
         "search" => "search",
+        "tags" => "tags",
         at if at.starts_with("toolbar:") => "toolbar",
         _ => "list",
     }
@@ -168,8 +176,9 @@ fn cursor(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> 
     ws.update(cx, |ws, cx| ws.sidebar().read(cx).cursor())
 }
 
-/// F6 goes from the list to the sidebar, the path bar, the pane row's buttons, the search box and
-/// back; Shift+F6 the other way. In the sidebar the cursor starts on the current folder.
+/// F6 goes from the list to the sidebar, the path bar, the pane row's buttons, the search box, the
+/// list of tags and back; Shift+F6 the other way. In the sidebar the cursor starts on the current
+/// folder.
 #[gpui::test]
 #[cfg_attr(not(windows), ignore = "written with Windows paths")]
 fn f6_goes_round_the_window(cx: &mut TestAppContext) {
@@ -185,7 +194,11 @@ fn f6_goes_round_the_window(cx: &mut TestAppContext) {
     key(cx, "f6");
     assert_eq!(region(&ws, cx), "search");
     key(cx, "f6");
+    assert_eq!(region(&ws, cx), "tags");
+    key(cx, "f6");
     assert_eq!(region(&ws, cx), "list");
+    key(cx, "shift-f6");
+    assert_eq!(region(&ws, cx), "tags");
     key(cx, "shift-f6");
     assert_eq!(region(&ws, cx), "search");
     key(cx, "shift-f6");

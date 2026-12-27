@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What the index status shows (#884): which folders changed the most in the last hour, and what
 //! each root holds and when it last changed. Counted as changes are recorded, read without
 //! touching the disk.

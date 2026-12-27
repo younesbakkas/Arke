@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Where the integration API (`api.rs`) meets the app: requests sent to a window or the
 //! resident pipe, and `arke.exe --api` on the command line.
 
@@ -72,6 +76,17 @@ fn apply_api(cx: &mut App, services: &Services, action: api::Action) {
             }
             // No window open (only the notification area icon): one opens on it.
             open_target(cx, services, Target::Folder(path), &select, None);
+        }
+        api::Action::RenameText {
+            target,
+            text,
+            caret,
+        } => {
+            if let Some(host) = api_window(cx, target) {
+                let _ = host.update(cx, |workspace, _, cx| {
+                    workspace.api_rename_text(text, caret, cx);
+                });
+            }
         }
         api::Action::Run { target, id } => {
             let Some(command) = commands::find(id) else {

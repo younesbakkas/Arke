@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Empties and removes a folder with everything in it, on several threads.
 //!
 //! On a drive without a seek penalty whole folders are emptied side by side: a `node_modules` has

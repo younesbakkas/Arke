@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Dual pane tools on each pane: the synchronized browsing and compare toggles next to the split
 //! button, the badges a folder comparison puts on items, and the "N differ · Select" chip.
 //!

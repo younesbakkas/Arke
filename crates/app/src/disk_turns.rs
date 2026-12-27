@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Reads of a spinning disk take turns: one scheduler for everything that reads many files of a
 //! disk in the background (thumbnails, folder pictures, folder sizes).
 //!

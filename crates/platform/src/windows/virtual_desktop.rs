@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Which of Arke's windows are on the virtual desktop in use (#664): a folder from another program,
 //! Win+E or Arke started again reuse a window only from there, as File Explorer opens its window on
 //! the desktop in use instead of switching to another one.

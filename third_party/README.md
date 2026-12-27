@@ -364,6 +364,15 @@ Zed's Windows platform crate (Apache-2.0), unchanged except for:
   from File Explorer was a plain left drop; Arke now opens its copy/move menu on the drop, as
   File Explorer does (#667). The drop's own key state no longer has the button (it was released),
   so the drop goes by what the drag reported while it moved.
+- `src/drop_effect.rs` (`set_drop_may_wait`), `src/virtual_drop.rs` (`before_drop_returns`),
+  `src/window.rs` `Drop` and `src/platform.rs` (`handle_message`): a source that only makes the
+  files it listed as the drop asks for them (an archive manager extracts them then) no longer
+  stops every window until it is done (#2596). Where the app said on the last move that a drop can
+  wait, and the files aren't there yet, `Drop` doesn't ask for them itself: the app takes the data
+  object with `take_dropped_data_object`, asks on another thread, and waits in what it gave
+  `before_drop_returns`, which `Drop` runs after the app handled it and before it returns to the
+  source. `handle_message` does with a message what the platform's own loop does, for that wait:
+  `DispatchMessageW` alone loses key presses.
 - `src/window.rs` `listed_paths`: a source that answers `QueryGetData` for `CF_HDROP` but refuses
   `GetData` with `DV_E_FORMATETC` while the drag passes over (WeChat hands it over only on the drop)
   is logged at debug level, not as an error (#482).
@@ -648,6 +657,14 @@ Zed's Windows platform crate (Apache-2.0), unchanged except for:
   one already reported that ends meanwhile is reported as cancelled before the next touch event,
   since the recognizer follows one touch at a time and would ignore the others while it waits.
   Touching an anchored popup doesn't activate it (`WM_POINTERACTIVATE`, as `WM_MOUSEACTIVATE`).
+  Drag out to other programs (#1621): `touch_contact` says where the followed finger is
+  (`GetPointerInfo`, so an end never heard of isn't believed), for the app's drop source, since
+  Windows' drag loop reads the mouse buttons. While `begin_modal_drag`'s loop runs, touch messages
+  are kept from GPUI (as `missed`) and set the mouse pointer to the finger, which is what makes the
+  loop look again (`wake_drag_loop`; a finger lifted in place moves no pointer, so a mouse message
+  is posted instead); `begin_modal_drag` puts it there first, and has the thread see the left mouse
+  button as held until the finger lifts (`hold_button`), or File Explorer takes the drop for one of
+  the right button and asks what to do.
 - Shared textures (`src/directx_renderer.rs` `draw_surfaces`, `SharedTextures`, `SharedRing`,
   `SharedFrame`, `open_shared_ring`, `SHARED_TEXTURE_WAIT_MS`, the `surface_sprites` pipeline and
   `render`'s `begin_frame`/`end_frame`; `src/directx_devices.rs` `ADAPTER_LUID`, `adapter_luid`;
@@ -811,6 +828,10 @@ Zed's Windows platform crate (Apache-2.0), unchanged except for:
   whether it repeats a held key (bit 30 of `lparam`; never `VK_PACKET`) before any key is dropped.
   A key an input method takes (`VK_PROCESSKEY`) gives no key event, only text after it, so
   nothing told that text a held Space from a press (#1801).
+- `src/events.rs` `note_key_up`, `src/window.rs` `WindowsWindowState::text_is_alt_code` and
+  `PlatformWindow::text_is_alt_code`: whether Alt was the last key let go, with no key pressed
+  since. The character that comes then is the one Alt and the number pad's keys make. Programs that
+  send Alt+Left as the pad's 4 make one too, and Arke beeped at a name nobody typed (#2719).
 - Input method placement (`src/events.rs` `handle_ime_request`, `ime_caret_bounds`,
   `ime_caret_point`, `ime_physical_rect`, `client_rect_to_screen`, `ime_composition_form`,
   `ime_candidate_form`, `update_ime_position`, `update_ime_enabled`; `src/window.rs`
@@ -828,6 +849,13 @@ Zed's Windows platform crate (Apache-2.0), unchanged except for:
   field changes), whatever the state kept here says (D#2075). The caret's point math is one
   function for both places that set it. Test: `ime_positions_are_physical_pixels`. Worth
   offering upstream.
+- A composition stays with its field (`src/events.rs` `cancel_composition`, `changes_field`,
+  `update_ime_enabled`, `handle_ime_composition_inner`; patch `0063-composition-keeps-its-field`).
+  When another field of the window takes the keyboard, what the input method was composing is
+  given up; upstream left it going, so the input method took the new field's first keys. Empty
+  text from an input method also changes nothing in a field with no composition; it replaced the
+  selection, so Escape in Arke's rename box emptied the name. Test:
+  `empty_text_changes_only_a_composition`. Worth offering upstream.
 - A reader that waits for the UI thread (`src/ui_activity.rs` `wait_for_busy`, `READER_PARKED`
   and the wake in `begin`; `src/gpui_windows.rs` export; patch `0041-ui-activity-wait`). Arke's
   stall log used to read the mark four times a second for as long as the process ran, window
@@ -942,6 +970,10 @@ for (its `CHANGELOG.md` is left out):
   `AccessKey`. The adapter left both out, so a menu item's key ("Alt+Enter") and access key
   ("R") never reached a screen reader, which reads them (or not) as it does for Windows' own
   menus. Worth offering upstream. (#795)
+- `src/adapter.rs` `AdapterChangeHandler::node_added`: a node with the role `Tooltip` that appears
+  raises `UIA_ToolTipOpenedEventId`, as Windows' own tooltips do. Screen readers read a tooltip on
+  that event, if they are set to; without it none of Arke's were ever read (#2694). Worth offering
+  upstream.
 - `src/util.rs` `client_top_left` returns an error (UI Automation's "element not available") when
   the window is gone, and its callers in `node.rs` and `text.rs` pass it on; `src/adapter.rs`
   `QueuedEvents::raise` drops an event that can't be raised. All of them panicked, and a panic in a
@@ -1230,6 +1262,10 @@ With them, tests read what a screen reader is given through `Window::debug_a11y_
   over or dropping on the window sets the last input to the mouse. Such a drag sends no mouse
   moves of the window's own, so after a key press the keyboard stayed the last input, under which
   no hitbox counts as hovered, and a drop right after typing landed nowhere.
+- `src/window.rs` `Window::dispatch_event`: releasing a mouse button sets the last input to the
+  mouse, as pressing it does. A key that went down in between (a remapping tool that keeps sending
+  one) made the keyboard the last input, under which no hitbox counts as hovered, and the click
+  was lost. Worth offering upstream.
 - `src/window.rs` `Window::dispatch_event` (`MouseExited`): the pointer's last position is put
   outside the window when it leaves with no button held. Upstream kept it, so what it had jumped
   off from (a button near the window's edge) stayed hovered, with its tooltip, until something
@@ -1243,12 +1279,33 @@ With them, tests read what a screen reader is given through `Window::debug_a11y_
   same for the text an input method hands over in place of a key event. The test window answers
   what `TestWindow::set_key_down_repeated` set, and `VisualTestContext::simulate_input_method_text`
   hands text to the input handler.
+- `src/window.rs` `Window::text_is_alt_code` and `src/platform.rs`
+  `PlatformWindow::text_is_alt_code` (default `false`; gpui-pre-windows answers it): text made by
+  letting go of Alt after keys of the number pad (#2719). In tests,
+  `VisualTestContext::simulate_alt_code_text` hands such text over.
 - `src/window.rs` `Window::draw` and `take_unpainted_focused_input_handler`: a text field that
   still has the focus but registered no input handler on a frame (it wasn't painted on it)
   keeps the handler it had. Upstream left the platform with none for that frame, and Windows
   turned the input method off, committing what it was composing as plain letters, then on again
   with the next frame (D#2075). Focus anywhere else drops the handler as before. Test:
   `src/input.rs` `a_focused_field_not_painted_keeps_its_input_handler`. Worth offering upstream.
+
+- `src/gestures.rs` `TouchGestureRecognizer::offer_moving_touch` (`src/window.rs`
+  `dispatch_touch_event`): a touch is offered as a `TouchDragEvent` a second time, when it first
+  moves past the slop and before it becomes a pan. Upstream offers it only when the finger goes
+  down, before it is known which way it moves; a list takes the way it doesn't scroll (#2409).
+- `src/interactive.rs` `ScrollDelta::pixel_delta_by_page` (used by `src/elements/div.rs` and
+  `src/elements/list.rs`): a mouse wheel set in Windows to scroll one screen at a time sends
+  `u32::MAX` lines a notch, which upstream takes as that many lines, so a notch jumped to the end.
+  It is a page of what is scrolled, less a line (#2660). Worth offering upstream.
+- `src/window.rs` `Window::is_touch_scroll`: whether the scroll being dispatched is a finger's on a
+  touch screen. Its events look like a precision touchpad's, whose sideways swipe goes back or
+  forward in Arke (#2409).
+
+- `src/window.rs` `Window::set_min_size` and `src/platform.rs` `PlatformWindow::set_min_size`
+  (nothing by default; gpui-pre-windows keeps the size in a `Cell` and answers
+  `WM_GETMINMAXINFO` with it): the smallest size follows the interface's scale, which is read
+  after the first window opened and can change later (#480). Worth offering upstream.
 
 The `examples`, `tests` and `benches` folders and their
 `Cargo.toml` entries are left out. Offered upstream; drop this copy once a gpui-pre has it.

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Folder sizes summed from the index instead of walking the disk, with the delta's changes.
 
 use std::path::{Path, PathBuf};

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI integration tests driving the whole Explorer view with FakeFs / FakeShell.
 //!
 //! The test thread is the UI thread (`mark_ui_thread` is called) and FakeFs panics when called
@@ -29,6 +33,7 @@ use crate::shell::{
 use crate::workspace::{CloseTab, NewTab, Workspace};
 
 mod a11y_tree;
+mod archive_admin;
 mod archive_in;
 mod archive_out;
 mod archive_password;
@@ -46,12 +51,14 @@ mod dialog_keys;
 mod dividers;
 mod drag_threshold;
 mod drive_check;
+mod drive_icons;
 mod edit_layout;
 mod elevate;
 mod expanded_more_options;
 mod external_programs;
 mod extract_queue;
 mod extract_undo;
+mod favorite_groups;
 mod favorites;
 mod finish_first;
 mod focus_back_by_size;
@@ -59,9 +66,13 @@ mod folder_merge;
 mod folder_views;
 mod follow_rename;
 mod held_up;
+mod hover_tip;
 mod idle;
 mod integration_api;
 mod item_decoration;
+#[cfg(windows)]
+mod kept_files;
+mod kept_search;
 mod keyboard_reach;
 mod known_folder_icons;
 mod layout_entry;
@@ -76,13 +87,17 @@ mod live_search;
 mod made_undo;
 mod menu_content;
 mod menu_customize;
+mod menu_groups;
+mod menu_more;
 mod menu_parts;
 mod motion;
+mod narrow_window;
 mod notice_timeout;
 mod op_pause;
 mod open_ahead;
 mod open_many;
 mod ops_panel;
+mod own_commands;
 mod page_filter;
 mod paste_data;
 mod phone_writes;
@@ -96,6 +111,7 @@ mod preview_resave;
 mod preview_select;
 mod preview_shelf;
 mod preview_text;
+mod program_marks;
 mod properties_card;
 mod properties_lost;
 mod properties_window;
@@ -103,28 +119,34 @@ mod quick_look;
 mod quick_look_video;
 mod quiet_toasts;
 mod quiet_update;
+mod remembered_drives;
 mod remote;
 mod row_marquee;
 mod scale;
 mod screen;
 mod search_columns;
+mod search_rename;
 mod search_select;
 mod settings_reset;
 mod settings_search;
+mod shelf_panel;
 mod shortcut_drop;
 mod side_menus;
 mod sidebar_keys;
 mod sidebar_sections;
 mod sidebar_tree;
+mod sides;
 mod similar_results;
 mod small_behaviors;
 mod sort_options;
 mod status_chip;
 mod stuck_drag;
+mod system_look;
 mod tab_drag;
 mod tab_menu;
 mod tab_strip;
 mod tabs;
+mod tags;
 mod taken_name;
 mod tests_columns;
 mod tests_commands;
@@ -138,11 +160,14 @@ mod toast_layout;
 mod too_big_for_bin;
 mod top_bar;
 mod touch;
+mod version_marks;
 mod views;
 #[cfg(windows)]
 mod virtual_drop;
 mod whats_new;
+mod whats_new_steps;
 mod windows;
+mod workspace_foot;
 mod workspaces_more;
 
 // The tests that were in this file, by topic; the helpers above them stay here.
@@ -327,6 +352,12 @@ impl FakeVideoHost {
     }
 }
 
+/// A folder followed for what programs tell the shell of its items, and what hears them.
+type MarkNotices = (PathBuf, Box<dyn Fn() + Send>);
+
+/// Where the fake mounts shares, and the folder of each mounted `\\server\share` (lower case).
+type SmbMounts = (PathBuf, Vec<(String, PathBuf)>);
+
 #[derive(Default)]
 struct FakeShell {
     /// Drives other than `C:` that are local disks (plugged in), by root.
@@ -339,6 +370,8 @@ struct FakeShell {
     /// The files of each `open_many` call (they are in `opened` too).
     opened_batches: Mutex<Vec<Vec<PathBuf>>>,
     ops: Mutex<Vec<FileOp>>,
+    /// What `format_time_short` says of any time; unset, the same as `format_time`.
+    short_date: Mutex<Option<String>>,
     clipboard: Mutex<Option<(ClipboardFiles, u32)>>,
     /// Remote items Arke put on the clipboard as virtual files, and the sequence number then.
     remote_clipboard: Mutex<Option<(Arc<crate::remote_shell::RemoteItems>, u32)>>,
@@ -359,6 +392,8 @@ struct FakeShell {
     type_icons: Mutex<Vec<String>>,
     /// The sizes those type icons were asked at, in the same order.
     type_icon_sizes: Mutex<Vec<u32>>,
+    /// The system's own icons asked for (#500). A type with the extension `none` has none.
+    system_icons: Mutex<Vec<crate::shell::SystemIcon>>,
     /// Extensions whose default app's icon was asked for (#280).
     app_icons: Mutex<Vec<String>>,
     /// The extensions whose default app has an icon; none unless a test says so, so other tests'
@@ -375,6 +410,8 @@ struct FakeShell {
     /// Lengths in milliseconds by file name, for the files a test gives one (every other file is
     /// 3:07).
     media_lengths: Mutex<std::collections::HashMap<String, u64>>,
+    /// The same for bitrates in bits per second (every other file has 4,500 kbps).
+    media_bitrates: Mutex<std::collections::HashMap<String, u32>>,
     /// Picture sizes by file name, for the files a test gives one (every other file is 1920 × 1080).
     media_sizes: Mutex<std::collections::HashMap<String, (u32, u32)>>,
     /// Videos played in Quick Look (`Shell::open_video`), by the fake host below.
@@ -388,6 +425,9 @@ struct FakeShell {
     shell_invoked: Mutex<Vec<(u64, u32)>>,
     /// What the share panel was opened for, and the title given to it.
     shared: Mutex<Vec<(Vec<PathBuf>, String)>>,
+    /// The folders shared on the network, where there is sharing; the sharing window shares the
+    /// folder it was opened for.
+    network_shares: Mutex<Option<Vec<PathBuf>>>,
     shell_released: Mutex<Vec<u64>>,
     /// Folders whose background "Show more options" menu was read.
     background_menus: Mutex<Vec<Vec<PathBuf>>>,
@@ -446,6 +486,8 @@ struct FakeShell {
     recycle_error: Mutex<Option<String>>,
     /// Bin listings started.
     recycle_listings: std::sync::atomic::AtomicUsize,
+    /// The records each listing says it couldn't read.
+    recycle_unreadable: std::sync::atomic::AtomicUsize,
     /// The folders the page watches for the bin ([`Shell::recycle_bin_watch_dirs`]); asked at each
     /// listing, so a test can add a drive's after the page opened.
     recycle_watch: Mutex<Vec<PathBuf>>,
@@ -531,6 +573,17 @@ struct FakeShell {
     /// What `cloud_scan` reports, and the folders and items it was asked about.
     cloud: Mutex<crate::shell::CloudScan>,
     cloud_scans: Mutex<Vec<(PathBuf, Vec<Arc<str>>)>>,
+    /// The programs that mark files, each with what the names of the files it marks start with;
+    /// `None`: it doesn't answer.
+    mark_programs: Mutex<Vec<(crate::shell::MarkSource, Option<&'static str>)>>,
+    /// How long one that doesn't answer is to be left alone.
+    mark_silence: Mutex<Duration>,
+    /// While set, each answer waits for a message from the test, or for its end to be dropped.
+    mark_gate: Mutex<Option<flume::Receiver<()>>>,
+    /// What each program was asked about.
+    mark_questions: Mutex<Vec<(usize, Vec<Arc<str>>)>>,
+    /// The folder followed for the programs' notices, and what hears them.
+    mark_notices: Mutex<Option<MarkNotices>>,
     /// Items `cloud_verify` finds to be placeholders although they listed as plain ones.
     cloud_placeholders: Mutex<Vec<Arc<str>>>,
     /// What panes told the shell they show (`None`: left), and the last visit's callbacks.
@@ -561,6 +614,8 @@ struct FakeShell {
     /// Programs started (program, command line after it), for the external copy and preview
     /// programs.
     program_runs: Mutex<Vec<(PathBuf, String)>>,
+    /// The folder each of the user's own commands was started in.
+    command_dirs: Mutex<Vec<PathBuf>>,
     /// Starting a program fails, as when its exe is gone (it is still recorded).
     program_fails: std::sync::atomic::AtomicBool,
     /// Lines written to named pipes (pipe, line), for the external preview program.
@@ -575,6 +630,8 @@ struct FakeShell {
     type_apps_read: std::sync::atomic::AtomicUsize,
     /// Files opened with one of those apps: the file and the app's id.
     opened_with: Mutex<Vec<(PathBuf, String)>>,
+    /// The view order each of those was opened from (#2172), as `opened_sorts` for `open`.
+    opened_with_sorts: Mutex<Vec<Option<SortSpec>>>,
     /// Files the "choose the default app" dialog (Properties "Change...") was opened for.
     set_default_app_calls: Mutex<Vec<PathBuf>>,
     /// Attribute changes asked for (paths, bits set, bits cleared); they fail while
@@ -590,9 +647,22 @@ struct FakeShell {
     native_properties: Mutex<Vec<Vec<PathBuf>>>,
     /// Drives holding a blank disc.
     blank_discs: Mutex<Vec<PathBuf>>,
+    /// Disc drives whose default command runs a program, as an `autorun.inf` makes it
+    /// (`run_disc_default`, #2316).
+    autorun_discs: Mutex<Vec<PathBuf>>,
+    /// The disc drives whose program was run, in order.
+    discs_run: Mutex<Vec<PathBuf>>,
+    /// Other disc drives, holding a disc that is opened as a folder.
+    optical_drives: Mutex<Vec<PathBuf>>,
     /// BitLocker drives that are locked; asking to unlock one (`unlock_drive`) lists it as asked
     /// and unlocks it.
     pub(crate) locked_drives: Mutex<Vec<PathBuf>>,
+    /// Mapped drives that are remembered but not connected (#1972).
+    unconnected_drives: Mutex<Vec<PathBuf>>,
+    /// What drives are, but for the plain ones (#2421).
+    drive_looks: Mutex<Vec<(PathBuf, crate::drive_looks::DriveLook)>>,
+    /// The icons drives were given in Windows (#1882).
+    drive_icons: Mutex<Vec<(PathBuf, PathBuf)>>,
     /// The drives `unlock_drive` was asked for.
     pub(crate) unlocks_asked: Mutex<Vec<PathBuf>>,
     /// Drives that can't be read, and why (#1516).
@@ -614,8 +684,11 @@ struct FakeShell {
     no_windows_eject: std::sync::atomic::AtomicBool,
     /// The shell has no chooser for a type's default app, as on Linux (`sets_default_app`).
     pub(crate) no_default_app_change: std::sync::atomic::AtomicBool,
-    /// The shell can't connect to SMB shares, as on Linux (`connects_smb`).
+    /// The shell can't connect to SMB shares (`connects_smb`).
     pub(crate) no_smb: std::sync::atomic::AtomicBool,
+    /// Shares are folders the system mounts, as on Linux (`mounts_smb`): `Some` holds the folder
+    /// each mounted `\\server\share` is shown in; `net_connect` mounts one in `<root>\server\share`.
+    pub(crate) smb_mounts: Mutex<Option<SmbMounts>>,
     /// Drives handed to File Explorer (`hand_drive_to_explorer`).
     pub(crate) handed_drives: Mutex<Vec<PathBuf>>,
     /// Texts the fake shell knows as places that aren't file-system folders (`is_namespace_path`).
@@ -640,6 +713,10 @@ struct FakeShell {
     unsettled: Mutex<Vec<FileOp>>,
     /// Asking for administrator permission can help (`Shell::can_elevate`).
     elevation: std::sync::atomic::AtomicBool,
+    /// Folders the user may make no files in, and whether folders either (`Shell::refuses_new`).
+    locked_folders: Mutex<Vec<(PathBuf, bool)>>,
+    /// Does what an operation run as administrator does, where a test needs it.
+    on_elevated: HookSlot,
     /// While set, a file operation waits for a message on it before it does anything.
     op_gate: Mutex<Option<flume::Receiver<()>>>,
     /// When set, putting files on the clipboard waits for a message on it.
@@ -652,6 +729,8 @@ struct FakeShell {
     /// The disk operations work on, where a test needs it (`tests/taken_name.rs`): a rename onto
     /// a name something else has there is refused, and a settled move and its undo are done.
     disk: Mutex<Option<Arc<FakeFs>>>,
+    /// The tags kept with items, and the numbers the file system knows items by.
+    on_items: Mutex<tags::OnItems>,
 }
 
 impl FakeShell {
@@ -851,6 +930,11 @@ impl Shell for FakeShell {
         "2026-01-01 00:00".into()
     }
 
+    fn format_time_short(&self, time: SystemTime) -> String {
+        let short = self.short_date.lock().clone();
+        short.unwrap_or_else(|| self.format_time(time))
+    }
+
     fn file_op_tracked(
         &self,
         op: &FileOp,
@@ -883,12 +967,16 @@ impl Shell for FakeShell {
         }
         let denied: Vec<_> = {
             let denying = self.deny_settled.lock();
-            op.items
+            // An item handed over, or something inside it.
+            denying
                 .iter()
-                .filter(|item| denying.contains(&item.source))
-                .map(|item| {
+                .filter(|path| {
+                    let mut items = op.items.iter();
+                    items.any(|item| arke_core::path::is_within(path, &item.source))
+                })
+                .map(|path| {
                     crate::shell::ItemFailure::new(
-                        item.source.clone(),
+                        path.clone(),
                         FailReason::AccessDenied,
                         String::new(),
                     )
@@ -945,6 +1033,18 @@ impl Shell for FakeShell {
         self.elevation.load(Ordering::Relaxed)
     }
 
+    fn refuses_new(&self, folder: &Path, files: bool, folders: bool) -> Option<std::io::Error> {
+        assert!(
+            !arke_core::fs::is_ui_thread(),
+            "refuses_new called on the UI thread"
+        );
+        self.locked_folders
+            .lock()
+            .iter()
+            .any(|(locked, folders_too)| locked == folder && (files || (folders && *folders_too)))
+            .then(|| std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    }
+
     fn file_op_elevated(
         &self,
         op: &crate::shell::SettledOp,
@@ -977,6 +1077,7 @@ impl Shell for FakeShell {
             progress.done.store(1, Ordering::Relaxed);
         }
         self.elevated.lock().push(op.clone());
+        self.on_elevated.call(&op.op);
         if let Some(gate) = gate {
             // The next item waits on the cancel, as the sink's does.
             loop {
@@ -1115,14 +1216,43 @@ impl Shell for FakeShell {
         );
         self.net_connects.lock().push(request.clone());
         // Fake server: rejects the password "wrong".
-        match &request.credentials {
+        let result = match &request.credentials {
             Some((_, password)) if password == "wrong" => {
                 Err(crate::shell::NetError::BadLogin.into())
             }
             // Connects, but Windows refuses to keep the credentials (error 5).
             Some((_, password)) if password == "unsaved" && request.remember => Ok(Some(5)),
             _ => Ok(None),
+        };
+        if result.is_ok()
+            && let Some((root, mounted)) = self.smb_mounts.lock().as_mut()
+            && let Some((server, share, _)) =
+                request.share.to_str().and_then(arke_core::net::smb_parts)
+        {
+            let unc = format!(r"\\{server}\{share}").to_lowercase();
+            mounted.push((unc, root.join(server).join(share)));
         }
+        result
+    }
+
+    fn mounts_smb(&self) -> bool {
+        self.smb_mounts.lock().is_some()
+    }
+
+    fn smb_folder(&self, address: &str) -> Option<PathBuf> {
+        let (server, share, below) = arke_core::net::smb_parts(address)?;
+        let unc = format!(r"\\{server}\{share}").to_lowercase();
+        let mut folder = self
+            .smb_mounts
+            .lock()
+            .as_ref()?
+            .1
+            .iter()
+            .find(|(u, _)| *u == unc)?
+            .1
+            .clone();
+        folder.extend(below);
+        Some(folder)
     }
 
     fn has_recycle_bin(&self, path: &Path) -> bool {
@@ -1219,14 +1349,23 @@ impl Shell for FakeShell {
         self.recycle_watch.lock().clone()
     }
 
-    fn recycle_bin(
-        &self,
-        found: &mut dyn FnMut(Vec<crate::shell::RecycledItem>) -> bool,
-    ) -> Result<(), ShellError> {
+    fn recycle_bin_holds_any(&self) -> bool {
         assert!(
             !arke_core::fs::is_ui_thread(),
             "recycle bin read on the UI thread"
         );
+        !self.recycled.lock().is_empty()
+    }
+
+    fn recycle_bin(
+        &self,
+        found: &mut dyn FnMut(Vec<crate::shell::RecycledItem>) -> bool,
+    ) -> Result<usize, ShellError> {
+        assert!(
+            !arke_core::fs::is_ui_thread(),
+            "recycle bin read on the UI thread"
+        );
+        let unreadable = self.recycle_unreadable.load(Ordering::Relaxed);
         self.recycle_listings.fetch_add(1, Ordering::Relaxed);
         let items = self.recycled.lock().clone();
         let chunk = match self.recycle_chunk.load(Ordering::Relaxed) {
@@ -1242,13 +1381,13 @@ impl Shell for FakeShell {
                 break;
             }
             if !found(batch.to_vec()) {
-                return Ok(());
+                return Ok(unreadable);
             }
         }
         let error = self.recycle_error.lock().clone();
         match error {
             Some(why) => Err(ShellError::Io(std::io::Error::other(why))),
-            None => Ok(()),
+            None => Ok(unreadable),
         }
     }
 
@@ -1461,6 +1600,10 @@ impl Shell for FakeShell {
         self.clipboard.lock().is_some() || self.remote_clipboard.lock().is_some()
     }
 
+    fn clipboard_has_paths(&self) -> bool {
+        self.clipboard.lock().is_some()
+    }
+
     fn clipboard_has_data(&self) -> bool {
         self.data_clipboard.lock().is_some()
     }
@@ -1607,6 +1750,26 @@ impl Shell for FakeShell {
         _owner: Option<WindowRef>,
     ) -> Result<(), ShellError> {
         self.shared.lock().push((files, title.to_owned()));
+        Ok(())
+    }
+
+    fn network_shared(&self, folder: &Path) -> Option<bool> {
+        assert!(
+            !arke_core::fs::is_ui_thread(),
+            "sharing asked on the UI thread"
+        );
+        let shares = self.network_shares.lock();
+        shares
+            .as_ref()
+            .map(|shared| shared.iter().any(|s| s == folder))
+    }
+
+    fn share_on_network(&self, folder: &Path, _: Option<WindowRef>) -> Result<(), ShellError> {
+        self.network_shares
+            .lock()
+            .as_mut()
+            .ok_or(ShellError::Unsupported)?
+            .push(folder.to_path_buf());
         Ok(())
     }
 
@@ -1859,6 +2022,9 @@ impl Shell for FakeShell {
         Ok(())
     }
 
+    fn add_to_start(&self, sources: &[PathBuf]) -> Result<Vec<PathBuf>, ShellError> {
+        self.create_shortcuts(sources, Path::new(r"C:\Start"))
+    }
     fn create_shortcuts(
         &self,
         sources: &[PathBuf],
@@ -1922,12 +2088,72 @@ impl Shell for FakeShell {
     }
 
     fn is_optical(&self, root: &Path) -> bool {
-        self.blank_discs.lock().iter().any(|d| d == root)
+        [&self.blank_discs, &self.autorun_discs, &self.optical_drives]
+            .iter()
+            .any(|drives| drives.lock().iter().any(|d| d == root))
+    }
+
+    fn run_disc_default(&self, root: &Path) -> Result<bool, ShellError> {
+        assert!(!arke_core::fs::is_ui_thread());
+        let names_program = self.autorun_discs.lock().iter().any(|d| d == root);
+        if names_program {
+            self.discs_run.lock().push(root.to_path_buf());
+        }
+        Ok(names_program)
+    }
+
+    fn drive_look(&self, root: &Path) -> crate::drive_looks::DriveLook {
+        assert!(!arke_core::fs::is_ui_thread());
+        self.drive_looks
+            .lock()
+            .iter()
+            .find(|(d, _)| d == root)
+            .map_or_default(|(_, look)| *look)
+    }
+
+    fn system_icon(
+        &self,
+        of: &crate::shell::SystemIcon,
+        px: u32,
+    ) -> Option<arke_core::thumbs::Thumbnail> {
+        assert!(
+            !arke_core::fs::is_ui_thread(),
+            "system icon read on the UI thread"
+        );
+        self.system_icons.lock().push(of.clone());
+        let none = crate::shell::SystemIcon::Type("none".into());
+        (*of != none).then(|| arke_core::thumbs::Thumbnail {
+            width: px,
+            height: px,
+            rgba: vec![255; (px * px * 4) as usize],
+        })
+    }
+
+    fn drive_icon(&self, root: &Path, _read_drive: bool) -> Option<(PathBuf, i32)> {
+        assert!(!arke_core::fs::is_ui_thread());
+        self.drive_icons
+            .lock()
+            .iter()
+            .find(|(d, _)| d == root)
+            .map(|(_, file)| (file.clone(), 0))
+    }
+
+    /// Every font but "Plain", which has one weight, comes in three.
+    fn font_weights(&self, family: &str, _locale: &str) -> Vec<(u16, String)> {
+        assert!(!arke_core::fs::is_ui_thread());
+        let all = [(300, "Light"), (400, "Regular"), (600, "Semibold")];
+        let of = if family == "Plain" { &all[1..2] } else { &all };
+        of.iter().map(|(w, name)| (*w, (*name).into())).collect()
     }
 
     fn is_drive_locked(&self, root: &Path) -> bool {
         assert!(!arke_core::fs::is_ui_thread());
         self.locked_drives.lock().iter().any(|d| d == root)
+    }
+
+    fn is_drive_unconnected(&self, root: &Path) -> bool {
+        assert!(!arke_core::fs::is_ui_thread());
+        self.unconnected_drives.lock().iter().any(|d| d == root)
     }
 
     fn drive_fault(&self, root: &Path) -> Option<crate::shell::DriveFault> {
@@ -2025,6 +2251,16 @@ impl Shell for FakeShell {
         Ok(())
     }
 
+    fn run_command(
+        &self,
+        program: &Path,
+        args: &std::ffi::OsStr,
+        dir: &Path,
+    ) -> Result<(), ShellError> {
+        self.command_dirs.lock().push(dir.to_path_buf());
+        self.run_program(program, args)
+    }
+
     fn write_pipe(&self, pipe: &str, line: &str) -> Result<(), ShellError> {
         assert!(
             !arke_core::fs::is_ui_thread(),
@@ -2077,18 +2313,109 @@ impl Shell for FakeShell {
             .collect()
     }
 
-    fn open_with_type_app(&self, path: &Path, id: &str) -> Result<bool, ShellError> {
+    fn open_with_type_app(
+        &self,
+        path: &Path,
+        id: &str,
+        sort: Option<SortSpec>,
+    ) -> Result<bool, ShellError> {
         assert!(
             !arke_core::fs::is_ui_thread(),
             "open_with_type_app called on the UI thread"
         );
         let offered = self.type_apps.lock().iter().any(|(known, _)| known == id);
         if offered {
+            self.opened_with_sorts.lock().push(sort);
             self.opened_with
                 .lock()
                 .push((path.to_path_buf(), id.to_owned()));
         }
         Ok(offered)
+    }
+
+    fn program_version(&self, path: &Path) -> Option<crate::shell::ProgramVersion> {
+        assert!(
+            !arke_core::fs::is_ui_thread(),
+            "a version read on the UI thread"
+        );
+        path.ends_with("tool.exe")
+            .then(|| crate::shell::ProgramVersion {
+                version: "7.2.0.1".into(),
+                description: "A tool".into(),
+                company: "Toolmakers".into(),
+            })
+    }
+
+    fn kept_tags(&self, path: &Path) -> Vec<crate::shell::Mark> {
+        assert!(!arke_core::fs::is_ui_thread(), "tags read on the UI thread");
+        let (kept, gate) = self.on_items.lock().ask(path);
+        if let Some(gate) = gate {
+            // An error: the gate is open for good.
+            let _ = gate.recv();
+        }
+        kept
+    }
+
+    fn keep_tags(&self, path: &Path, now: &[crate::shell::Mark], ours: &dyn Fn(&str) -> bool) {
+        assert!(!arke_core::fs::is_ui_thread(), "tags kept on the UI thread");
+        self.on_items.lock().keep(path, now, ours);
+    }
+
+    fn file_id(&self, path: &Path) -> Option<crate::shell::FileId> {
+        self.on_items.lock().number(path)
+    }
+
+    fn locate(&self, id: crate::shell::FileId, _last: &Path) -> crate::shell::Whereabouts {
+        self.on_items.lock().locate(id)
+    }
+
+    fn mark_sources(&self) -> Vec<crate::shell::MarkSource> {
+        assert!(
+            !arke_core::fs::is_ui_thread(),
+            "mark programs read on the UI thread"
+        );
+        let programs = self.mark_programs.lock();
+        programs.iter().map(|(source, _)| source.clone()).collect()
+    }
+
+    fn marks_from(
+        &self,
+        source: usize,
+        _: &Path,
+        items: &[(Arc<str>, u32)],
+        px: u32,
+    ) -> crate::shell::MarksAnswer {
+        assert!(
+            !arke_core::fs::is_ui_thread(),
+            "marks asked on the UI thread"
+        );
+        let names = items.iter().map(|(name, _)| Arc::clone(name)).collect();
+        self.mark_questions.lock().push((source, names));
+        let gate = self.mark_gate.lock().clone();
+        if let Some(gate) = gate {
+            let _ = gate.recv_timeout(Duration::from_secs(20));
+        }
+        let marked = self
+            .mark_programs
+            .lock()
+            .get(source)
+            .and_then(|(_, marked)| *marked);
+        let Some(marked) = marked else {
+            return crate::shell::MarksAnswer::Silent(*self.mark_silence.lock());
+        };
+        let picture = crate::media::to_render_image(arke_core::thumbs::Thumbnail {
+            width: px,
+            height: px,
+            rgba: vec![255; (px * px * 4) as usize],
+        });
+        let mark =
+            |(name, _): &(Arc<str>, u32)| picture.clone().filter(|_| name.starts_with(marked));
+        crate::shell::MarksAnswer::Marks(items.iter().map(mark).collect())
+    }
+
+    fn follow_marks(&self, dir: &Path, heard: Box<dyn Fn() + Send>) -> Option<Box<dyn Send>> {
+        *self.mark_notices.lock() = Some((dir.to_path_buf(), heard));
+        Some(Box::new(()))
     }
 
     fn file_details(&self, _: &Path) -> crate::shell::FileDetails {
@@ -2422,6 +2749,7 @@ impl Shell for FakeShell {
             .file_name()
             .map_or_default(|n| n.to_string_lossy().into_owned());
         let millis = self.media_lengths.lock().get(&name).copied();
+        let bitrate = self.media_bitrates.lock().get(&name).copied();
         let (width, height) = self
             .media_sizes
             .lock()
@@ -2434,7 +2762,7 @@ impl Shell for FakeShell {
                 height,
                 // 100-nanosecond units: 187 s unless the test said otherwise.
                 millis.map_or(1_870_000_000, |ms| ms * 10_000),
-                4_500_000,
+                bitrate.unwrap_or(4_500_000),
                 29_970,
             )
         }))
@@ -3201,6 +3529,15 @@ fn session_state(cx: &mut VisualTestContext) -> crate::session_state::SessionSta
     })
 }
 
+/// Copies or moves everything on the shelf that still exists into the folder `v` shows.
+fn whole_shelf_to_here(v: &mut Explorer, is_move: bool, cx: &mut gpui::Context<Explorer>) {
+    let present = crate::shelf::ShelfStore::global(cx)
+        .read(cx)
+        .shelf()
+        .present();
+    v.shelf_to_here(&present, is_move, cx);
+}
+
 /// Test probe: every `\\` path is on the network and the server offers these shares.
 struct SharesProbe(Vec<arke_core::net::Share>);
 
@@ -3276,6 +3613,7 @@ fn saved_tab(path: &str, home: bool) -> crate::settings::SessionTab {
         home,
         page: None,
         expanded: Vec::new(),
+        searches: Vec::new(),
         other: serde_json::Map::new(),
     }
 }

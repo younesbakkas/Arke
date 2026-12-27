@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Background load queue that favors visible items (shared by thumbnails and system icons).
 //!
 //! - Each frame the UI calls [`Loader::set_wanted`] with what it needs, in priority order

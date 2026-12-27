@@ -328,4 +328,8 @@ Ausschau. Der Name ist auch eine Verbeugung vor dem Browser Arc.
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), die Lizenztexte der Abhängigkeiten in
 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
+Sie können Arke forken und ändern. Wenn Sie eine geänderte Version veröffentlichen, behalten Sie den
+Copyright-Hinweis bei, kennzeichnen Sie sie als geändert und geben Sie ihr einen eigenen Namen und ein
+eigenes Logo: siehe [NOTICE](NOTICE) und [TRADEMARK.md](TRADEMARK.md).
+
 Copyright © 2026 Koimsurai ([NOTICE](NOTICE))

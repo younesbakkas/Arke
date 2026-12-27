@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Classifies files by extension: which theme icon to use, whether to ask the system
 //! for an icon, whether a thumbnail is possible. A `.ts` file and a file without an extension are
 //! told by their first bytes when they are previewed ([`sniffed_kind`]).
@@ -159,7 +163,15 @@ pub(crate) fn ext_lowercase<'a>(ext: &str, buf: &'a mut [u8; EXT_MAX]) -> &'a st
 pub fn wants_system_icon(entry: &Entry) -> bool {
     entry.kind == EntryKind::File
         && !entry.is_cloud_placeholder()
-        && matches!(entry.extension(), "exe" | "lnk" | "ico")
+        && has_own_icon(entry.extension())
+        && entry.extension() != "url"
+}
+
+/// Whether files with the extension `ext` (lowercase) have icons of their own, by their name
+/// alone: what is known of a favorite. The entries' [`wants_system_icon`] and [`wants_url_icon`]
+/// know more.
+pub fn has_own_icon(ext: &str) -> bool {
+    matches!(ext, "exe" | "lnk" | "ico" | "url")
 }
 
 /// Internet shortcuts (`.url`), which may name an icon of their own (`IconFile` in the file,
@@ -190,6 +202,20 @@ fn is_other_type(entry: &Entry) -> bool {
 /// by name alone (#889). Their rename box holds the name alone too.
 pub fn never_shows_extension(entry: &Entry) -> bool {
     !entry.is_dir_like() && kind_for_extension(entry.extension()) == FileKind::Shortcut
+}
+
+/// `name`, a file's, without its extension if that is one never shown
+/// ([`never_shows_extension`]).
+pub fn without_shortcut_extension(name: &str) -> &str {
+    match name.rsplit_once('.') {
+        Some((stem, ext))
+            if !stem.is_empty()
+                && kind_for_extension(&ext.to_lowercase()) == FileKind::Shortcut =>
+        {
+            stem
+        }
+        _ => name,
+    }
 }
 
 /// Whether a type's registered `DefaultIcon` is the file itself (`%1`, possibly quoted): every
@@ -343,11 +369,30 @@ pub fn kind_of_content(head: &[u8]) -> FileKind {
     if at(0, b"#!") {
         return FileKind::Code;
     }
-    let text = |b: &u8| *b >= 0x20 || matches!(b, b'\t' | b'\n' | b'\r' | 0x0c | 0x1b);
-    if !head.is_empty() && head.iter().all(text) {
+    let text = |b: &u8| is_text_unit((*b).into());
+    if (!head.is_empty() && head.iter().all(text)) || is_utf16_text(head) {
         FileKind::Text
     } else {
         FileKind::Other
+    }
+}
+
+/// Whether `unit`, a character or a part of one, may be in a text: not a control character, other
+/// than the ones that lay text out and the one that starts a terminal's colors.
+pub const fn is_text_unit(unit: u32) -> bool {
+    unit >= 0x20 || matches!(unit, 0x09 | 0x0a | 0x0d | 0x0c | 0x1b)
+}
+
+/// UTF-16 with its byte order mark, as Notepad and older Windows tools save it.
+fn is_utf16_text(head: &[u8]) -> bool {
+    let texts = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let (units, _) = rest.as_chunks::<2>();
+        !units.is_empty() && units.iter().all(|pair| is_text_unit(unit(*pair).into()))
+    };
+    match head {
+        [0xff, 0xfe, rest @ ..] => texts(rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => texts(rest, u16::from_be_bytes),
+        _ => false,
     }
 }
 
@@ -389,20 +434,52 @@ pub fn sniffed_kind(fs: &dyn Fs, path: &Path, entry: &Entry) -> FileKind {
         } else {
             file_kind(entry)
         };
-        let mut seen = SEEN.lock();
-        if seen.len() >= SEEN_MAX {
-            seen.clear();
-        }
-        seen.insert(key, kind);
+        remember_kind(key, kind);
         kind
     })
 }
 
-/// The file's kind as far as it is known without reading it: what [`sniffed_kind`] found once it
-/// has looked (the file's thumbnail or preview was loaded): a `.ts` file is a video or code, a
-/// file without an extension a picture, text...; else by extension. Safe on the UI thread.
+fn remember_kind(key: SeenKey, kind: FileKind) {
+    let mut seen = SEEN.lock();
+    if seen.len() >= SEEN_MAX {
+        seen.clear();
+    }
+    seen.insert(key, kind);
+}
+
+/// [`sniffed_kind`] for the preview, which also looks into a file of a type Arke has no kind for
+/// (`.ahk`, `.csproj`, a program's own; #1037): its content says whether it is text or something
+/// else Arke shows. The list doesn't, whose icons go by the type. Background threads only.
+pub fn preview_kind(fs: &dyn Fs, path: &Path, entry: &Entry) -> FileKind {
+    if !is_unknown_type(entry) {
+        return sniffed_kind(fs, path, entry);
+    }
+    let key = seen_key(path, entry);
+    let seen = SEEN.lock().get(&key).copied();
+    seen.unwrap_or_else(|| {
+        let head = fs.read_head(path, CONTENT_SNIFF).unwrap_or_default();
+        let kind = kind_of_content(&head);
+        remember_kind(key, kind);
+        kind
+    })
+}
+
+/// A file of a type Arke has no kind for, whose content may tell. Like [`maybe_untyped`], never an
+/// online-only file.
+pub fn is_unknown_type(entry: &Entry) -> bool {
+    is_other_type(entry) && !entry.is_cloud_placeholder() && entry.size > 0
+}
+
+/// The file's kind as far as it is known without reading it: what [`sniffed_kind`] or
+/// [`preview_kind`] found once it has looked (the file's thumbnail or preview was loaded): a `.ts`
+/// file is a video or code, a file without an extension a picture, text...; else by extension.
+/// Safe on the UI thread.
 pub fn known_kind(path: &Path, entry: &Entry) -> FileKind {
-    if !maybe_transport_stream(entry) && !maybe_mod(entry) && !maybe_untyped(entry) {
+    if !maybe_transport_stream(entry)
+        && !maybe_mod(entry)
+        && !maybe_untyped(entry)
+        && !is_unknown_type(entry)
+    {
         return file_kind(entry);
     }
     let seen = SEEN.lock().get(&seen_key(path, entry)).copied();
@@ -561,14 +638,24 @@ pub fn can_read_photo_header(entry: &Entry) -> bool {
             || is_jxl_extension(entry.extension()))
 }
 
-/// Whether `entry` is a video or audio file whose length is worth asking the system for (the
-/// Length column): a file here, not a cloud placeholder (reading it would download it) and not
+/// Whether `entry` is a video or audio file whose length or bitrate is worth asking the system
+/// for (the Length and Bitrate columns): a file here, not a cloud placeholder (reading it would download it) and not
 /// empty.
 pub fn can_read_media_length(entry: &Entry) -> bool {
     entry.kind == EntryKind::File
         && !entry.is_cloud_placeholder()
         && entry.size > 0
         && matches!(file_kind(entry), FileKind::Video | FileKind::Audio)
+}
+
+/// Whether `entry` is of a kind that carries a version (a program, library, driver, screen saver):
+/// a file here, not a cloud placeholder (reading it would download it) and not empty.
+pub fn can_read_version(entry: &Entry) -> bool {
+    const KINDS: [&str; 9] = ["exe", "dll", "sys", "ocx", "cpl", "scr", "drv", "ax", "mui"];
+    entry.kind == EntryKind::File
+        && !entry.is_cloud_placeholder()
+        && entry.size > 0
+        && KINDS.contains(&entry.extension())
 }
 
 /// An SVG is text; one bigger than this is mostly an embedded picture or a hostile file, so it
@@ -642,6 +729,15 @@ mod tests {
         assert!(never_shows_extension(&file("Docs.URL", 1)));
         assert!(!never_shows_extension(&file("notes.txt", 1)));
         assert!(!never_shows_extension(&file("lnk", 1)));
+        for (name, shown) in [
+            ("Steam.lnk", "Steam"),
+            ("v1.2.URL", "v1.2"),
+            ("notes.txt", "notes.txt"),
+            (".lnk", ".lnk"),
+            ("lnk", "lnk"),
+        ] {
+            assert_eq!(without_shortcut_extension(name), shown);
+        }
         assert!(!never_shows_extension(&Entry::new(
             "links.lnk",
             EntryKind::Dir,
@@ -822,6 +918,42 @@ mod tests {
 
         let entry = file("named.txt", 9);
         assert_eq!(sniffed_kind(fs.as_ref(), &named, &entry), FileKind::Text);
+    }
+
+    /// A type Arke has no kind for is told by its content where the preview reads it (#1037), and
+    /// only there; one it knows never is.
+    #[test]
+    fn the_preview_looks_into_types_it_does_not_know() {
+        let fs = crate::fake::FakeFs::new();
+        let dir = Path::new("/unknown");
+        let utf16: Vec<u8> = [0xfeff_u16]
+            .into_iter()
+            .chain("Dim a\r\n".encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let cases: [(&str, Vec<u8>, FileKind); 5] = [
+            ("keys.ahk9", b"^j::Send hi\r\n".to_vec(), FileKind::Text),
+            ("macro.vb9", utf16, FileKind::Text),
+            (
+                "scan.dat9",
+                b"\x89PNG\r\n\x1a\n\0\0".to_vec(),
+                FileKind::Image,
+            ),
+            ("save.sav9", b"SAVE\x01\x02data".to_vec(), FileKind::Other),
+            ("wide.sav9", vec![0xff, 0xfe, 3, 0, 1, 0], FileKind::Other),
+        ];
+        for (name, content, kind) in cases {
+            let path = dir.join(name);
+            let entry = file(name, content.len() as u64);
+            fs.set_content(&path, content);
+            assert_eq!(sniffed_kind(fs.as_ref(), &path, &entry), FileKind::Other);
+            assert_eq!(known_kind(&path, &entry), FileKind::Other, "{name}");
+            assert_eq!(preview_kind(fs.as_ref(), &path, &entry), kind, "{name}");
+            assert_eq!(known_kind(&path, &entry), kind, "{name}");
+        }
+        let online_only = Entry::new("keys.ahk9", EntryKind::File, 1000, None, 0x40_0000);
+        assert!(!is_unknown_type(&online_only));
+        assert!(!is_unknown_type(&file("a.txt", 10)) && !is_unknown_type(&file("a.exe", 10)));
     }
 
     /// `go.mod` and `go.sum` are text, whatever the program registered for `.mod` (a camcorder

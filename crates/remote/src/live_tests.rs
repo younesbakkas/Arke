@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! End to end over real SSH and FTP: the test servers in [`crate::testing`] and
 //! [`crate::testing_ftp`] serve a temp folder and `Remotes` browses and changes it through the
 //! public API.
@@ -46,9 +50,8 @@ fn remotes(cache: &Path) -> Arc<Remotes> {
     })
 }
 
-/// #1030: an RSA key file signs in to a real OpenSSH server, which the test server can't check
-/// (russh without RSA). `ARKE_TEST_SFTP` is the server (`sftp://user@host/`), `ARKE_TEST_KEY` a key
-/// file it takes.
+/// #1030: an RSA key file signs in to a real OpenSSH server, not only to the test server.
+/// `ARKE_TEST_SFTP` is the server (`sftp://user@host/`), `ARKE_TEST_KEY` a key file it takes.
 #[test]
 #[ignore = "needs an OpenSSH server and a key it takes; run by hand"]
 fn an_rsa_key_signs_in_to_openssh() {
@@ -63,6 +66,53 @@ fn an_rsa_key_signs_in_to_openssh() {
     }
     hub.sign_in(&url, None, false).unwrap();
     assert!(!hub.list(&url).unwrap().is_empty());
+}
+
+/// #2465: a server with an RSA host key alone is asked about and signed in to like any other.
+#[test]
+fn a_server_with_only_an_rsa_host_key_is_signed_in_to() {
+    let (root, _root) = temp_dir("rsa-root");
+    let (cache, _cache) = temp_dir("rsa-cache");
+    std::fs::write(root.join("a.txt"), b"x").unwrap();
+    let port = crate::testing::serve_sftp_rsa(root, false);
+    let hub = remotes(&cache);
+    let url = RemoteUrl::from_path(Path::new(&format!("sftp://{USER}@127.0.0.1:{port}/"))).unwrap();
+    match hub.list(&url) {
+        Err(RemoteError::HostKeyUnknown(key)) => {
+            assert_eq!(key.algorithm, "ssh-rsa");
+            hub.trust(&key).unwrap();
+        }
+        other => panic!("expected an unknown host key, got {other:?}"),
+    }
+    hub.sign_in(&url, Some(PASSWORD.into()), false).unwrap();
+    assert_eq!(hub.list(&url).unwrap().len(), 1);
+}
+
+/// ... and one that signs with it in SHA-1 only is connected to once the user allowed that for the
+/// location, and not again after they took it back.
+#[test]
+fn a_sha1_signature_is_taken_only_where_the_user_allowed_it() {
+    let (root, _root) = temp_dir("sha1-root");
+    let (cache, _cache) = temp_dir("sha1-cache");
+    let port = crate::testing::serve_sftp_rsa(root, true);
+    let hub = remotes(&cache);
+    let url = RemoteUrl::from_path(Path::new(&format!("sftp://{USER}@127.0.0.1:{port}/"))).unwrap();
+    let refused = hub.list(&url).unwrap_err();
+    assert!(matches!(refused, RemoteError::OldHostKey), "{refused:?}");
+    assert_eq!(
+        refused.fail_kind(),
+        arke_core::net::FailKind::NeedsLogin,
+        "the dialog is where it is allowed"
+    );
+    hub.set_insecure_allowed(&url, true);
+    match hub.list(&url) {
+        Err(RemoteError::HostKeyUnknown(key)) => hub.trust(&key).unwrap(),
+        other => panic!("expected an unknown host key, got {other:?}"),
+    }
+    hub.sign_in(&url, Some(PASSWORD.into()), false).unwrap();
+    hub.set_insecure_allowed(&url, false);
+    hub.disconnect(&url);
+    assert!(matches!(hub.list(&url), Err(RemoteError::OldHostKey)));
 }
 
 /// #1628: with the password left empty the SSH agent's keys are tried, and when the server takes
@@ -86,6 +136,61 @@ fn an_empty_password_says_when_no_agent_key_was_taken() {
     ] {
         assert_ne!(err.to_string(), bare, "{err:?}");
         assert_eq!(err.fail_kind(), arke_core::net::FailKind::NeedsLogin);
+    }
+}
+
+/// #1999: a copy keeps its original's date, up to an SFTP server and an FTP one with MFMT, and
+/// back down.
+#[test]
+fn a_copy_keeps_the_originals_date_both_ways() {
+    let (root, _root) = temp_dir("dates-root");
+    let (cache, _cache) = temp_dir("dates-cache");
+    let source = cache.join("source.txt");
+    std::fs::write(&source, b"abc").unwrap();
+    let then = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    arke_core::fs::set_modified(&source, then).unwrap();
+    let modified = |path: &Path| std::fs::metadata(path).unwrap().modified().unwrap();
+    let hub = remotes(&cache);
+
+    for kind in ["sftp", "ftp"] {
+        let folder = root.join(kind);
+        std::fs::create_dir(&folder).unwrap();
+        let port = if kind == "sftp" {
+            serve(folder.clone(), 9)
+        } else {
+            serve_ftp(
+                folder.clone(),
+                FtpOptions {
+                    mfmt: true,
+                    ..FtpOptions::default()
+                },
+            )
+            .port
+        };
+        let url =
+            RemoteUrl::from_path(Path::new(&format!("{kind}://{USER}@127.0.0.1:{port}/"))).unwrap();
+        if let Err(RemoteError::HostKeyUnknown(key)) = hub.list(&url) {
+            hub.trust(&key).unwrap();
+        }
+        hub.sign_in(&url, Some(PASSWORD.into()), false).unwrap();
+
+        let mut data: &[u8] = b"abc";
+        hub.upload_file(&source, &url.join("up.txt"), &mut data, 3, &NoProgress)
+            .unwrap();
+        assert_eq!(modified(&folder.join("up.txt")), then, "{kind}");
+        hub.mkdir(&url.join("dir")).unwrap();
+        hub.set_modified(&url.join("dir"), then);
+        assert_eq!(modified(&folder.join("dir")), then, "{kind}");
+
+        let listed = hub.stat(&url.join("up.txt")).unwrap().modified;
+        assert!(listed.is_some(), "{kind}");
+        let down = cache.join(format!("{kind}-down.txt"));
+        // Over a file that is there, too.
+        for _ in 0..2 {
+            hub.download_file(&url.join("up.txt"), &down, listed, &NoProgress)
+                .unwrap();
+            assert_eq!(Some(modified(&down)), listed, "{kind}");
+        }
     }
 }
 
@@ -178,7 +283,7 @@ fn browses_and_changes_a_real_sftp_server() {
         .unwrap();
     assert!(root.join("new").join("moved.bin").is_file());
     let down = cache.join("down.bin");
-    hub.download_file(&url.join("new/moved.bin"), &down, &NoProgress)
+    hub.download_file(&url.join("new/moved.bin"), &down, None, &NoProgress)
         .unwrap();
     assert_eq!(std::fs::read(&down).unwrap(), b"uploaded bytes");
     hub.delete(&url.join("new"), &NoProgress).unwrap();
@@ -573,7 +678,7 @@ fn browses_and_changes_an_ftp_server_in_every_listing_layout() {
         )
         .unwrap();
         let down = cache.join("down.bin");
-        hub.download_file(&url.join("new/moved.bin"), &down, &NoProgress)
+        hub.download_file(&url.join("new/moved.bin"), &down, None, &NoProgress)
             .unwrap();
         assert_eq!(std::fs::read(&down).unwrap(), b"second");
         hub.delete(&url.join("new"), &NoProgress).unwrap();
@@ -700,7 +805,7 @@ fn an_ftp_download_stops_at_a_cancel_and_leaves_nothing() {
     hub.sign_in(&url, Some(PASSWORD.into()), false).unwrap();
     let dest = cache.join("big.bin");
     let started = std::time::Instant::now();
-    let result = hub.download_file(&url.join("big.bin"), &dest, &StopAfter::new(8_000));
+    let result = hub.download_file(&url.join("big.bin"), &dest, None, &StopAfter::new(8_000));
     assert!(matches!(result, Err(RemoteError::Cancelled)), "{result:?}");
     assert!(started.elapsed() < std::time::Duration::from_millis(1500));
     assert!(!dest.exists(), "a download that stopped is not kept");
@@ -874,7 +979,7 @@ fn up_and_down(hub: &Remotes, url: &RemoteUrl, cache: &Path) {
     });
     let dest = cache.join("big.bin");
     median("256 MB down", 7, &|| {
-        hub.download_file(&file, &dest, &NoProgress).unwrap();
+        hub.download_file(&file, &dest, None, &NoProgress).unwrap();
     });
 }
 
@@ -1138,7 +1243,7 @@ fn a_real_phone_takes_every_change() {
     holds("listed again, asked anew", &mine, &all);
     let dest = cache.join("back.bin");
     does("read the 24 MB back", &|| {
-        hub.download_file(&mine.join("big.bin"), &dest, &NoProgress)
+        hub.download_file(&mine.join("big.bin"), &dest, None, &NoProgress)
     });
     step(
         "it is the same",
@@ -1162,7 +1267,7 @@ fn a_real_phone_takes_every_change() {
     does("copy into a folder", &|| {
         // As the shell does it: by way of the PC.
         let here = cache.join("copied.txt");
-        hub.download_file(&b, &here, &NoProgress)?;
+        hub.download_file(&b, &here, None, &NoProgress)?;
         write(&inner.join(&name), &std::fs::read(&here)?, &NoProgress)
     });
     holds("the copy is there", &inner, &[&name]);

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Arke's side: connects to the background service and implements [`arke_core::journal::Journal`].
 //!
 //! - If the service isn't running, asks the system to start it (install granted this user that

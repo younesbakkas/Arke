@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What each frame does besides drawing: the start timing logs (first frame, first listing)
 //! and the scroll benchmark's steps.
 

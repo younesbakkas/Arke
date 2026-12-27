@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! A data object that hands over virtual files, the way Outlook, browsers and zip folders do,
 //! and tests of reading and writing them.
 #![expect(
@@ -94,6 +98,14 @@ impl FakeItem {
         }
     }
 
+    /// A file whose size isn't described.
+    pub fn of_unknown_size(name: &str, bytes: &[u8]) -> Self {
+        Self {
+            size: None,
+            ..Self::memory(name, bytes)
+        }
+    }
+
     pub fn folder(name: &str) -> Self {
         Self {
             name: name.into(),
@@ -128,6 +140,9 @@ pub(crate) enum Pace {
     },
     /// At most this many bytes a read, without it being the end.
     Trickle(u64),
+    /// Every read says it is the end (`S_FALSE`) and gives at most `most` bytes, as a remote
+    /// control program's. `then_fails`: once all is read, a read fails instead of giving nothing.
+    SaysEnd { most: u64, then_fails: bool },
     /// No read comes back until the gate opens.
     Stuck(Gate),
     /// Small reads at once, but a read of more than `limit` bytes only comes back when cancelled
@@ -301,6 +316,13 @@ impl FakeSource {
         source.on_disk = Some(file);
         source.denies = true;
         source
+    }
+
+    /// Answers only the thread this is called on, saying any may call it.
+    #[must_use]
+    pub fn bound_here(mut self) -> Self {
+        self.bound = Some(std::thread::current().id());
+        self
     }
 
     /// Like a browser handing over what a web page drags out (a mail's attachment): `file` is
@@ -753,6 +775,12 @@ impl ISequentialStream_Impl for FakeStream_Impl {
                 }
             }
             Pace::Trickle(most) => give = give.min(*most),
+            Pace::SaysEnd { most, then_fails } => {
+                if *then_fails && self.pos.load(Ordering::Relaxed) >= self.len {
+                    return E_FAIL;
+                }
+                give = give.min(*most);
+            }
             Pace::Stuck(gate) => {
                 gate.wait();
                 return E_FAIL;
@@ -787,7 +815,11 @@ impl ISequentialStream_Impl for FakeStream_Impl {
             // SAFETY: the caller's count, checked above.
             unsafe { *read = n as u32 };
         }
-        if n < give { S_FALSE } else { S_OK }
+        if n < give || matches!(self.pace, Pace::SaysEnd { .. }) {
+            S_FALSE
+        } else {
+            S_OK
+        }
     }
 
     fn Write(&self, _: *const std::ffi::c_void, _: u32, _: *mut u32) -> HRESULT {
@@ -1187,6 +1219,94 @@ fn short_reads_are_read_to_the_end() {
     assert_eq!(seen.largest_read.load(Ordering::Relaxed), FIRST_CHUNK);
     assert!(seen.reads.load(Ordering::Relaxed) > 300);
     assert_eq!(progress.bytes.load(Ordering::Relaxed), len);
+}
+
+/// A remote control program's stream says every read is the end: all of it is read anyway, whether
+/// it said how long it is, said less, or didn't, and whether its reads past the end give nothing
+/// or fail.
+#[test]
+fn a_stream_that_always_says_it_ended_is_read_to_the_end() {
+    let _com = ComThread::init();
+    let len = 1_500_007;
+    for (most, then_fails, size) in [
+        (u64::MAX, false, Some(len)),
+        (u64::MAX, true, Some(len)),
+        (u64::MAX, false, None),
+        (u64::MAX, true, None),
+        (u64::MAX, false, Some(FIRST_CHUNK as u64)),
+        (4096, false, Some(len)),
+        (4096, true, Some(len)),
+        (4096, false, None),
+        (4096, false, Some(0)),
+    ] {
+        let case = format!("{most} a read, then_fails {then_fails}, size {size:?}");
+        let mut item = FakeItem::stream("copied.zip", len);
+        item.size = size;
+        let mut source = FakeSource::new(vec![item]);
+        source.pace = Pace::SaysEnd { most, then_fails };
+        let drop = VirtualDrop::take(&source.data()).unwrap();
+        let (stage, _guard) = scratch("says-end");
+        let out = extract_on_worker(drop, &stage, &Arc::default());
+        assert!(out.failed.is_none(), "{case}: {:?}", out.failed);
+        assert!(
+            std::fs::read(stage.join("copied.zip")).unwrap() == expected_stream(len),
+            "{case}"
+        );
+    }
+}
+
+/// A file its source stops before the length it gave isn't kept, as a stream or in memory: the
+/// drop says how much came, the source hears it failed, and the other files arrive.
+#[test]
+fn a_file_cut_short_is_a_failure() {
+    let _com = ComThread::init();
+    for pace in [
+        Pace::Instant,
+        Pace::Trickle(1000),
+        Pace::SaysEnd {
+            most: u64::MAX,
+            then_fails: false,
+        },
+    ] {
+        for mut cut in [
+            FakeItem::stream("cut.zip", 65_536),
+            FakeItem::memory("cut.zip", &[1; 4096]),
+        ] {
+            let got = cut.size.unwrap();
+            cut.size = Some(1_500_000);
+            let mut source = FakeSource::new(vec![cut, FakeItem::stream("whole.txt", 300)]);
+            source.pace = pace.clone();
+            source.later = true;
+            let seen = source.seen();
+            let drop = VirtualDrop::take(&source.data()).unwrap();
+            let (stage, _guard) = scratch("cut");
+            let out = extract_on_worker(drop, &stage, &Arc::default());
+            let Some(PlatformError::VirtualFailed { name, error }) = out.failed else {
+                panic!("no failure of {got} bytes: {:?}", out.failed);
+            };
+            assert_eq!(name, "cut.zip");
+            assert!(
+                matches!(*error, PlatformError::VirtualShort { got: g, size: 1_500_000 } if g == got),
+                "{error:?}"
+            );
+            assert_eq!(out.top, [stage.join("whole.txt")]);
+            assert!(!stage.join("cut.zip").exists());
+            assert_eq!(*seen.ended.lock(), [(E_FAIL, 0)]);
+        }
+    }
+}
+
+/// A stream that says its end where the descriptor has it isn't asked once more.
+#[test]
+fn the_end_both_agree_on_takes_no_read_more() {
+    let _com = ComThread::init();
+    let source = FakeSource::new(vec![FakeItem::stream("small.txt", 300)]);
+    let seen = source.seen();
+    let drop = VirtualDrop::take(&source.data()).unwrap();
+    let (stage, _guard) = scratch("one-read");
+    let out = extract_on_worker(drop, &stage, &Arc::default());
+    assert!(out.failed.is_none());
+    assert_eq!(seen.reads.load(Ordering::Relaxed), 1);
 }
 
 /// Reads start small, double while a source keeps up, never pass the largest size, halve when

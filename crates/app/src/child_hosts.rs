@@ -1,13 +1,39 @@
-//! The hidden helper processes `arke.exe` also runs as: the menu, video thumbnail and
-//! video player hosts. The menu and thumbnail hosts keep shell extensions and decoders out of
-//! Arke on Windows; other systems have neither host.
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
+//! The hidden helper processes `arke.exe` also runs as: the menu, video thumbnail, file mark and
+//! video player hosts. All but the last keep shell extensions and decoders out of Arke on
+//! Windows; other systems have none of those.
 
 #[cfg(windows)]
 use std::time::Duration;
 
+#[cfg(windows)]
+use crate::platform::overlay_host;
 use crate::video_host;
 #[cfg(windows)]
 use crate::{phone_host, platform, shell_host, thumb_host};
+
+/// `arke.exe --overlay-host`: asks a program for its marks on files (see
+/// `platform/windows/overlay_host.rs`). No window, no residency or settings.
+#[cfg(windows)]
+pub(crate) fn run_overlay_host() -> bool {
+    if std::env::args_os()
+        .nth(1)
+        .is_none_or(|a| a != overlay_host::HOST_ARG)
+    {
+        return false;
+    }
+    overlay_host::run();
+    true
+}
+
+/// There is no such host here: never this process's job.
+#[cfg(not(windows))]
+pub(crate) fn run_overlay_host() -> bool {
+    false
+}
 
 /// `arke.exe --thumb-host`: the video thumbnail process (see `thumb_host.rs`). No window, no
 /// residency or settings.

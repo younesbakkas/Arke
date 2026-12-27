@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What file operations do on phones, e-book readers, cameras and other portable devices (#737),
 //! beyond what they do on a server. Each device says what it allows in each of its storages
 //! ([`Access`]): what it doesn't is refused at once, before a question is asked or anything is

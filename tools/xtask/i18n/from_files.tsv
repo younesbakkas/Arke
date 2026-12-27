@@ -239,7 +239,6 @@ it	settings.title
 it	settings.value_none
 it	settings.view_columns
 it	settings.view_details
-it	shelf.clear_short
 it	shelf.move_here
 it	shelf.remove
 it	shelf.title
@@ -272,13 +271,11 @@ it	update.badge
 it	view.layout
 it	view.list
 it	view.sort
-it	welcome.sum_pins
+
 it	whats_new.not_installed_tag
 it	window.restore
-it	workspaces.delete
 it	workspaces.name_hint
 it	workspaces.rename
-it	workspaces.save
 pl	a11y.address
 pl	a11y.clear_filter
 pl	a11y.select_item
@@ -517,7 +514,6 @@ pl	settings.title
 pl	settings.value_none
 pl	settings.view_columns
 pl	settings.view_details
-pl	shelf.clear_short
 pl	shelf.move_here
 pl	shelf.remove
 pl	shelf.title
@@ -550,13 +546,11 @@ pl	update.badge
 pl	view.layout
 pl	view.list
 pl	view.sort
-pl	welcome.sum_pins
+
 pl	whats_new.not_installed_tag
 pl	window.restore
-pl	workspaces.delete
 pl	workspaces.name_hint
 pl	workspaces.rename
-pl	workspaces.save
 uk	a11y.address
 uk	a11y.clear_filter
 uk	a11y.select_item
@@ -789,7 +783,6 @@ uk	settings.theme_system
 uk	settings.title
 uk	settings.view_columns
 uk	settings.view_details
-uk	shelf.clear_short
 uk	shelf.move_here
 uk	shelf.remove
 uk	shelf.title
@@ -821,13 +814,11 @@ uk	update.badge
 uk	view.layout
 uk	view.list
 uk	view.sort
-uk	welcome.sum_pins
+
 uk	whats_new.not_installed_tag
 uk	window.restore
-uk	workspaces.delete
 uk	workspaces.name_hint
 uk	workspaces.rename
-uk	workspaces.save
 vi	a11y.address
 vi	a11y.clear_filter
 vi	a11y.select_item
@@ -1064,7 +1055,6 @@ vi	settings.theme_system
 vi	settings.title
 vi	settings.view_columns
 vi	settings.view_details
-vi	shelf.clear_short
 vi	shelf.move_here
 vi	shelf.remove
 vi	shelf.title
@@ -1097,10 +1087,8 @@ vi	update.badge
 vi	view.layout
 vi	view.list
 vi	view.sort
-vi	welcome.sum_pins
+
 vi	whats_new.not_installed_tag
 vi	window.restore
-vi	workspaces.delete
 vi	workspaces.name_hint
 vi	workspaces.rename
-vi	workspaces.save

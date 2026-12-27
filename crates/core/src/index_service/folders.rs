@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What the service answers about a folder from the index while it covers the folder live:
 //! sizes (with the skipped folders' totals and what changed in them) and the items under it.
 

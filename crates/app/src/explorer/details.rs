@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Details view columns: the header (sorting, multi-key sorting, resizing, reordering, the
 //! right-click column menu) and the cells of each row.
 //!
@@ -216,11 +220,7 @@ impl Explorer {
     /// view's levels. A touchpad's sideways swipe scrolls such a list until its end, then goes
     /// back or forward.
     pub(crate) fn can_scroll_sideways(&self, toward_start: bool) -> bool {
-        let handle = if let Some(strip) = self.strip_scroll() {
-            strip.clone()
-        } else if self.measured.cols.is_some() || self.flow_active() {
-            self.header_list()
-        } else {
+        let Some(handle) = self.sideways_scroll() else {
             return false;
         };
         let (at, max) = (handle.offset().x, handle.max_offset().x);
@@ -228,6 +228,28 @@ impl Explorer {
             at < px(-0.5)
         } else {
             -at < max - px(0.5)
+        }
+    }
+
+    /// What scrolls sideways in this view, if anything can.
+    fn sideways_scroll(&self) -> Option<gpui::ScrollHandle> {
+        if let Some(strip) = self.strip_scroll() {
+            Some(strip.clone())
+        } else if self.measured.cols.is_some() || self.flow_active() {
+            Some(self.header_list())
+        } else {
+            None
+        }
+    }
+
+    /// Whether a finger moving along `axis` scrolls the list: what is in it is longer that way
+    /// than the pane, wherever it is scrolled to.
+    pub(super) fn finger_scrolls(&self, axis: gpui::Axis) -> bool {
+        match axis {
+            gpui::Axis::Horizontal => self
+                .sideways_scroll()
+                .is_some_and(|handle| handle.max_offset().x > px(0.5)),
+            gpui::Axis::Vertical => self.header_list().max_offset().y > px(0.5),
         }
     }
 
@@ -265,6 +287,11 @@ impl Explorer {
             .border_color(theme::line())
             .min_w(self.measured.pane_width);
         let row = if self.search.mode {
+            let location = if self.shows_shelf() {
+                t!("recycle.col_from")
+            } else {
+                t!("col.location")
+            };
             // Search results start in relevance order; a click on a header sorts them.
             row.child(
                 self.name_header(
@@ -277,13 +304,9 @@ impl Explorer {
             )
             .child(
                 self.resizable(
-                    self.search_header_cell(
-                        SearchColumn::Location,
-                        t!("col.location").into_owned(),
-                        cx,
-                    )
-                    .w(crate::prefs::width(Col::Location))
-                    .flex_none(),
+                    self.search_header_cell(SearchColumn::Location, location.into_owned(), cx)
+                        .w(crate::prefs::width(Col::Location))
+                        .flex_none(),
                     Col::Location,
                     cx,
                 ),
@@ -510,7 +533,7 @@ impl Explorer {
             return cell.flex_1().min_w_0().into_any_element();
         }
         let cell = cell.w(self.col_width(col)).flex_none();
-        let cell = if matches!(col, Col::Size | Col::Packed | Col::Ratio) {
+        let cell = if matches!(col, Col::Size | Col::Bitrate | Col::Packed | Col::Ratio) {
             cell.justify_end()
         } else {
             cell
@@ -682,9 +705,9 @@ impl Explorer {
             widths.push(if col == Col::Name {
                 let depth = tree.then(|| self.tree_row(ix).depth);
                 // Room for a compare badge ("Only here", "Newer"…) after the name.
-                let badge = self
-                    .compare_mark(&entry.name)
-                    .map_or(px(0.), |_| theme::s_12() + crate::theme::scaled_px(64.));
+                let badge = self.compare_mark(&entry.name).map_or(px(0.), |_| {
+                    theme::s_12() + crate::theme::width_for_text(64.)
+                });
                 self.name_lead(depth) + self.cell_text_width(col, entry, text_w) + badge
             } else {
                 self.cell_text_width(col, entry, text_w)
@@ -716,7 +739,7 @@ impl Explorer {
             }
             Col::Size => {
                 let text = super::view::cells::size_text(entry, self.folder_size(&entry.name)).0;
-                text_w(&text, theme::fs_14())
+                text_w(&text, theme::fs_12())
             }
             Col::Type => text_w(&arke_core::format::type_label(entry), theme::fs_12()),
             Col::Extension => text_w(&shown_extension(entry), theme::fs_12()),
@@ -729,8 +752,9 @@ impl Explorer {
             },
             Col::Dimensions => text_w(&self.dimensions_text(entry), theme::fs_12()),
             Col::Length => text_w(&self.length_text(entry), theme::fs_12()),
-            Col::Packed => text_w(&self.packed_text(entry), theme::fs_14()),
-            Col::Ratio => text_w(&self.ratio_text(entry), theme::fs_14()),
+            Col::Bitrate => text_w(&self.bitrate_text(entry), theme::fs_12()),
+            Col::Packed => text_w(&self.packed_text(entry), theme::fs_12()),
+            Col::Ratio => text_w(&self.ratio_text(entry), theme::fs_12()),
             // Its badge and source come from the shell in the background: the header's width
             // fits it.
             Col::Status => px(0.),
@@ -767,7 +791,7 @@ impl Explorer {
                 ),
                 Col::Size => text_w(
                     &super::view::cells::size_text(entry, self.hit_size(hit)).0,
-                    theme::fs_14(),
+                    theme::fs_12(),
                 ),
                 _ => px(0.),
             });
@@ -824,6 +848,7 @@ impl Explorer {
                     Col::LinkTarget => self.link_target_cell(entry, width),
                     Col::Dimensions => text_cell(col, width, self.dimensions_text(entry)),
                     Col::Length => text_cell(col, width, self.length_text(entry)),
+                    Col::Bitrate => number_cell(col, width, self.bitrate_text(entry)),
                     Col::Packed => number_cell(col, width, self.packed_text(entry)),
                     Col::Ratio => number_cell(col, width, self.ratio_text(entry)),
                     Col::Status => decor.status_cell(width),
@@ -1044,11 +1069,8 @@ fn text_cell(col: Col, width: Pixels, text: impl Into<SharedString>) -> AnyEleme
 }
 
 /// A cell that reads like the Size column's: numbers, at its right edge.
-fn number_cell(col: Col, width: Pixels, text: String) -> AnyElement {
-    text_div(col, width, text)
-        .text_size(theme::fs_14())
-        .text_right()
-        .into_any_element()
+fn number_cell(col: Col, width: Pixels, text: impl Into<SharedString>) -> AnyElement {
+    text_div(col, width, text).text_right().into_any_element()
 }
 
 /// [`text_cell`] before it is drawn, for a cell styled further.
@@ -1064,7 +1086,7 @@ fn text_div(col: Col, width: Pixels, text: impl Into<SharedString>) -> gpui::Div
 }
 
 /// Width of `text` drawn in the UI font at `size` and `weight`.
-pub(super) fn text_width(
+pub(crate) fn text_width(
     window: &Window,
     text: &str,
     size: Pixels,

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The pane's toasts: the notice ("Copied 3 items", with Undo or another action), progress of
 //! file operations and extraction, and errors, stacked in the paper's bottom-right.
 
@@ -28,7 +32,7 @@ const EXTRACT_TOAST: &str = "extract";
 /// The width of the toasts in the bottom right corner. A job's time left and speed have a line of
 /// their own and its Pause and Cancel sit by the bar, so the longer languages fit in it too.
 pub(crate) fn toast_width() -> gpui::Pixels {
-    crate::theme::scaled_px(360.)
+    crate::theme::width_for_text(360.)
 }
 
 gpui::actions!(
@@ -342,11 +346,24 @@ impl Explorer {
     fn render_toasts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mut toasts: Vec<AnyElement> = Vec::new();
         let view = cx.entity_id();
+        // Operations of this pane whose card asks to run items as administrator (#586), or waits
+        // on the system's prompt after Continue. A compression or extraction that makes what is
+        // to be moved then shows as any other.
+        let admin: Vec<(u64, AdminAsk, Arc<crate::shell::OpProgress>, &'static str)> =
+            crate::op_center::OpCenter::jobs(cx)
+                .iter()
+                .filter_map(|job| {
+                    let ask = job.admin.as_ref()?;
+                    (ask.pane == view && ask.phase != AdminPhase::Preparing)
+                        .then(|| (job.id, ask.clone(), Arc::clone(&job.progress), job.verb))
+                })
+                .collect();
         // Progress toasts wait: short jobs are only in the operation center.
         if let Some(job) = self
             .archives.jobs
             // The one running; the others wait in the progress center.
             .first()
+            .filter(|job| !admin.iter().any(|(id, ..)| *id == job.job))
             .filter(|_| ToastDelays::shown(cx, view, EXTRACT_TOAST))
         {
             let p = job.progress;
@@ -374,16 +391,6 @@ impl Explorer {
                 )],
             ));
         }
-        // Operations of this pane whose card asks to run items as administrator (#586), or waits
-        // on the system's prompt after Continue.
-        let admin: Vec<(u64, AdminAsk, Arc<crate::shell::OpProgress>, &'static str)> =
-            crate::op_center::OpCenter::jobs(cx)
-                .iter()
-                .filter_map(|job| {
-                    let ask = job.admin.as_ref().filter(|a| a.pane == view)?;
-                    Some((job.id, ask.clone(), Arc::clone(&job.progress), job.verb))
-                })
-                .collect();
         if self.running.count() > 0 {
             // A card's own run shows on its card, and a dialog's in the dialog.
             let own_card = self.admin_dialog_waiting()
@@ -748,7 +755,7 @@ pub(crate) fn error_toast_keyed(
 fn admin_card(id: u64, ask: &AdminAsk, cx: &mut Context<Explorer>) -> AnyElement {
     use crate::components::{IconButton, IconButtonSize, uac_shield};
     const ID: &str = "toast-admin";
-    let sentence = super::super::elevate::sentence(&ask.op);
+    let sentence = super::super::elevate::card_sentence(ask);
     let status = super::super::elevate::status(ask);
     let asks = ask.asks();
     // A lone item's name gives way to the answers (cut in the middle); counts and messages don't.

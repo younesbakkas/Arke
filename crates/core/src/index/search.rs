@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Queries: the first pass over the distinct names, the scan over the items on the scan threads,
 //! and ranking and highlighting the winners.
 
@@ -54,6 +58,9 @@ pub struct SearchResult {
     pub hits: Vec<IndexHit>,
     /// All matching ids, ascending; only with `collect_matched`.
     pub matched: Option<Vec<u32>>,
+    /// How many items match, also past `limit`. `None` with a folder condition, which only the
+    /// best candidates are held to.
+    pub count: Option<usize>,
     /// Stopped early through [`Search::cancel`]: `hits` and `matched` are incomplete.
     pub cancelled: bool,
 }
@@ -122,6 +129,7 @@ impl Index {
         let empty = SearchResult {
             hits: Vec::new(),
             matched: None,
+            count: Some(0),
             cancelled: false,
         };
         let query = s.query;
@@ -181,7 +189,9 @@ impl Index {
         }
         let mut candidates = Vec::new();
         let mut matched = s.collect_matched.then(Vec::new);
+        let mut count = 0;
         for chunk in results {
+            count += chunk.count;
             candidates.extend(chunk.top);
             if let Some(m) = matched.as_mut() {
                 m.extend(chunk.ids);
@@ -203,6 +213,7 @@ impl Index {
         SearchResult {
             hits,
             matched,
+            count: dir_part.is_none().then_some(count),
             cancelled: false,
         }
     }
@@ -335,6 +346,7 @@ impl Index {
             if excluded {
                 continue;
             }
+            out.count += 1;
             // Listed by date or size: that is what the places go by, not how well the name matches.
             let score = match query.best {
                 BestBy::Match => score,
@@ -755,6 +767,8 @@ impl Work {
 struct Chunk {
     top: Vec<Rank>,
     ids: Vec<u32>,
+    /// Items that matched ([`SearchResult::count`]).
+    count: usize,
 }
 
 const MASK_DIGIT: u32 = 1 << 26;

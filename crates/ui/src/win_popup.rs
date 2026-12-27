@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Windows side of menus in their own windows (`popup.rs`): the monitors' work areas and scales,
 //! moving a popup window, and letting the mouse through one that is fading out or beside its
 //! panel.

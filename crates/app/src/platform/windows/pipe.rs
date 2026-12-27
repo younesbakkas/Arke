@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The resident Arke's named pipe (`instance.rs` has the protocol): the first Arke holds its first
 //! instance and serves it on a thread; later launches connect, send one message and read the reply.
 
@@ -30,8 +34,8 @@ use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 use windows::core::{Owned, PCWSTR};
 
 use crate::instance::{
-    Asked, CLIENT_TIMEOUT, QUITS_LATER, Quit, Reply, Request, SendOutcome, decode, encode,
-    same_file,
+    Asked, CLIENT_TIMEOUT, QUITS_LATER, Quit, Reply, Request, STAYS_FOR_UPDATE, SendOutcome,
+    decode, encode, same_file,
 };
 
 /// Max message size: paths up to 32767 UTF-16 units plus the other fields.
@@ -508,6 +512,8 @@ enum Answer {
     Other(PathBuf),
     /// It quits once its file operations are done; its process id.
     Later(u32),
+    /// It stays: the update it started as administrator, which asks, is running (#2165).
+    Stays,
     /// Anything else.
     Plain,
 }
@@ -534,6 +540,7 @@ fn quit_at(name: &[u16], exe: &Path, timeout: Duration) -> Quit {
                 (Some(other), _) => Answer::Other(other),
                 (None, server) => match (talk_for_status(&pipe, &encode(&Request::Quit)), server) {
                     (Some(QUITS_LATER), Some(pid)) => Answer::Later(pid),
+                    (Some(STAYS_FOR_UPDATE), _) => Answer::Stays,
                     _ => Answer::Plain,
                 },
             };
@@ -545,6 +552,7 @@ fn quit_at(name: &[u16], exe: &Path, timeout: Duration) -> Quit {
     let mut finishing = None;
     match rx.recv_timeout(CLIENT_TIMEOUT) {
         Ok(Answer::Other(other)) => return Quit::OtherCopy(other),
+        Ok(Answer::Stays) => return Quit::StillRunning,
         Ok(Answer::Later(pid)) => finishing = Some(pid),
         Ok(Answer::Plain) | Err(_) => {}
     }

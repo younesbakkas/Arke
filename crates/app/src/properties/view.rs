@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Drawing the window: the title bar, the item at the top with its quick actions, the cards
 //! in one or two columns, and the footer.
 

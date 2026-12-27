@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Files on the clipboard with delayed rendering.
 //!
 //! Copy and cut used to build a shell data object, which parses every path

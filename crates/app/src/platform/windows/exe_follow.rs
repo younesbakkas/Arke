@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Follows Arke's own exe while the resident Arke runs.
 //!
 //! A running exe can be renamed, or moved to another folder of its drive (a move to another drive

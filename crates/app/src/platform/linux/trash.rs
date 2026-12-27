@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The Recycle Bin page on Linux, over the trash of the freedesktop.org specification
 //! (`arke_platform::linux::trash`): the items of every trash as the page's rows, restoring them,
 //! and deleting them for good with the same report of what failed as on Windows.

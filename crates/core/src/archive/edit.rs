@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Changing a zip: putting files and folders in, deleting, renaming and moving items inside it, and
 //! making folders (#515, #1490). All changes of one operation are one rewrite of the file.
 //!
@@ -31,7 +35,7 @@ use super::split::end_records;
 use super::{
     Adding, ArchiveError, ArchiveKind, CompressOptions, Entry, ExtractProgress, Lock, Unchangeable,
     archive_kind, byte_split, collect, disk_full, has_room, room_for, safe_relative_path,
-    total_size, zip_error, zip_method,
+    total_size, zip_method, zip_password,
 };
 use crate::path::validate_file_name;
 #[cfg(test)]
@@ -259,13 +263,9 @@ impl Original {
             return Err(refused(Unchangeable::Format));
         }
         let failed = |source| open_error(&path, source);
-        let mut file = open_to_replace(&path).map_err(failed)?;
-        let meta = file.metadata().map_err(failed)?;
+        let (mut file, meta) = open_writable(&path).map_err(failed)?;
         if ArchiveStamp::of_metadata(&meta) != listed {
             return Err(ArchiveError::Changed { path: path.clone() });
-        }
-        if meta.permissions().readonly() {
-            return Err(failed(io::ErrorKind::PermissionDenied.into()));
         }
         if super::split::is_spanned(&mut file) {
             return Err(refused(Unchangeable::Split));
@@ -293,11 +293,9 @@ impl Original {
     /// How files that are added have to be encrypted, so that the zip's password opens them like
     /// the ones there; `None` when those aren't protected. The password is tried before anything
     /// is written.
-    fn lock<'a>(&mut self, opts: &ChangeOptions<'a>) -> Result<Option<Lock<'a>>, ArchiveError> {
+    fn lock(&mut self, opts: &ChangeOptions<'_>) -> Result<Option<Lock>, ArchiveError> {
         /// General purpose flag 6: PKWARE's own encryption, which nothing here can do.
         const STRONG: u16 = 0x0040;
-        /// Read at most this much to try a password.
-        const PROBE: u64 = 64 << 20;
         let mixed = || ArchiveError::Unchangeable {
             reason: Unchangeable::Passwords,
         };
@@ -328,20 +326,38 @@ impl Original {
         let method = zip
             .by_index_data(index)
             .map_or(0, |entry| zip_method(&entry));
-        let entry = zip
-            .by_index_decrypt(index, password.as_bytes())
-            .map_err(|source| zip_error(source, true, method))?;
-        // One wrong password in 256 passes the check at the start of an entry, but not its
-        // checksum. For a method that can't be decoded the check at the start has to do.
-        let read = io::copy(&mut entry.take(PROBE), &mut io::sink());
-        if read.is_err_and(|e| e.kind() != io::ErrorKind::Unsupported) {
-            return Err(ArchiveError::WrongPassword);
+        for password in zip_password::forms(password) {
+            match zip_password::try_whole(&mut zip, (index, method), &password) {
+                Err(ArchiveError::WrongPassword) => {}
+                Err(error) => return Err(error),
+                Ok(()) => {
+                    return Ok(Some(match mode {
+                        Some(mode) => Lock::Aes(mode, password),
+                        None => Lock::ZipCrypto(password),
+                    }));
+                }
+            }
         }
-        Ok(Some(match mode {
-            Some(mode) => Lock::Aes(mode, password),
-            None => Lock::ZipCrypto(password),
-        }))
+        Err(ArchiveError::WrongPassword)
     }
+}
+
+/// Whether the file `archive` can be replaced, as changing it does: not one that is read-only,
+/// that the user may not delete, or that another program keeps from it. Writes nothing.
+pub fn check_replaceable(archive: &Path) -> Result<(), ArchiveError> {
+    let path = real_path(archive)?;
+    open_writable(&path).map_err(|source| open_error(&path, source))?;
+    Ok(())
+}
+
+/// [`open_to_replace`], refusing a read-only file.
+fn open_writable(path: &Path) -> io::Result<(File, fs::Metadata)> {
+    let file = open_to_replace(path)?;
+    let meta = file.metadata()?;
+    if meta.permissions().readonly() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok((file, meta))
 }
 
 /// Opens the zip for reading the way replacing it will need it: with the right to delete it, and
@@ -948,8 +964,8 @@ fn outcome(items: BTreeMap<Key, Item>, planned: &[bool]) -> (Vec<Fate>, Vec<Entr
 
 // ───────────────────────── Writing the new one ─────────────────────────
 
-/// The new zip while it is written, beside the old one; deleted when dropped.
-struct Temp(PathBuf);
+/// A new zip while it is written, beside where it goes; deleted when dropped.
+pub(super) struct Temp(pub(super) PathBuf);
 
 impl Drop for Temp {
     fn drop(&mut self) {
@@ -969,14 +985,27 @@ impl Temp {
             const KEPT: u32 = 0x2 | 0x4 | 0x20 | 0x2000;
             options.attributes(old.meta.file_attributes() & KEPT);
         }
+        Self::create(&options, |n| {
+            let name = format!(".arke-{}-{n}.zip.partial", std::process::id());
+            old.path.with_file_name(name)
+        })
+        .map_err(|(path, source)| ArchiveError::Create { path, source })
+    }
+
+    /// Makes the first of the files `name` gives for 0, 1, 2... that isn't there yet, with
+    /// `options` that only make new ones. One that is there stays: whoever made it, Arke before a
+    /// crash or another program, it isn't this job's. The path that failed comes with the error.
+    pub(super) fn create(
+        options: &OpenOptions,
+        name: impl Fn(u32) -> PathBuf,
+    ) -> Result<(Self, File), (PathBuf, io::Error)> {
         let mut n = 0;
         loop {
-            let name = format!(".arke-{}-{n}.zip.partial", std::process::id());
-            let path = old.path.with_file_name(name);
+            let path = name(n);
             match options.open(&path) {
                 Ok(file) => return Ok((Self(path), file)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
-                Err(source) => return Err(ArchiveError::Create { path, source }),
+                Err(source) => return Err((path, source)),
             }
         }
     }
@@ -1100,7 +1129,7 @@ fn write_error(source: io::Error) -> ArchiveError {
 
 impl Rewrite<'_> {
     /// `None`: cancelled before the end.
-    fn run(&mut self, lock: Option<Lock<'_>>) -> Result<Option<Added>, ArchiveError> {
+    fn run(&mut self, lock: Option<Lock>) -> Result<Option<Added>, ArchiveError> {
         // The records whose entries stay, by where those are in the file.
         let records = &self.old.directory.records;
         let mut kept: Vec<usize> = (0..records.len())

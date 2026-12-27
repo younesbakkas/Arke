@@ -45,7 +45,7 @@ impl std::ops::Deref for WindowsWindow {
 pub struct WindowsWindowState {
     pub origin: Cell<Point<Pixels>>,
     pub logical_size: Cell<Size<Pixels>>,
-    pub min_size: Option<Size<Pixels>>,
+    pub min_size: Cell<Option<Size<Pixels>>>,
     pub fullscreen_restore_bounds: Cell<Bounds<Pixels>>,
     pub border_offset: WindowBorderOffset,
     pub appearance: Cell<WindowAppearance>,
@@ -71,6 +71,9 @@ pub struct WindowsWindowState {
     /// Arke: whether the last `WM_KEYDOWN` or `WM_SYSKEYDOWN` was the keyboard repeating a held
     /// key. An input method that took the key (`VK_PROCESSKEY`) gives no key event, only its text.
     pub last_key_down_repeated: Cell<bool>,
+    /// Arke: whether the last key message was Alt let go, so that a character after it is one of
+    /// the number pad's (Alt+0233).
+    pub text_is_alt_code: Cell<bool>,
     pub hovered: Cell<bool>,
     pub last_visibility: Cell<Option<WindowVisibility>>,
     pub direct_manipulation: DirectManipulationHandler,
@@ -226,7 +229,7 @@ impl WindowsWindowState {
             active: Cell::new(false),
             scale_factor: Cell::new(scale_factor),
             restore_from_minimized: Cell::new(restore_from_minimized),
-            min_size,
+            min_size: Cell::new(min_size),
             callbacks,
             frame_signal: Arc::new(PlatformFrameSignal::new()),
             frames: Arc::new(WindowFrames::new(vsync_wake)),
@@ -237,6 +240,7 @@ impl WindowsWindowState {
             last_reported_modifiers: Cell::new(last_reported_modifiers),
             last_reported_capslock: Cell::new(last_reported_capslock),
             last_key_down_repeated: Cell::new(false),
+            text_is_alt_code: Cell::new(false),
             hovered: Cell::new(hovered),
             last_visibility: Cell::new(None),
             renderer: RefCell::new(renderer),
@@ -927,6 +931,10 @@ impl PlatformWindow for WindowsWindow {
         self.state.last_key_down_repeated.get()
     }
 
+    fn text_is_alt_code(&self) -> bool {
+        self.state.text_is_alt_code.get()
+    }
+
     fn window_bounds(&self) -> WindowBounds {
         self.state.window_bounds()
     }
@@ -1211,6 +1219,10 @@ impl PlatformWindow for WindowsWindow {
         unsafe { SetWindowTextW(self.0.hwnd, &HSTRING::from(title)) }
             .inspect_err(|e| log::error!("Set title failed: {e}"))
             .ok();
+    }
+
+    fn set_min_size(&self, min: Size<Pixels>) {
+        self.state.min_size.set(Some(min));
     }
 
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
@@ -1782,7 +1794,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
-        let _busy = crate::ui_activity::event(&crate::ui_activity::DROP);
+        let busy = crate::ui_activity::event(&crate::ui_activity::DROP);
         let idata_obj = pdataobj.ok()?;
         let mut cursor_position = POINT { x: pt.x, y: pt.y };
         // Arke: what the source allows, for the app to keep to (`drop_effect.rs`).
@@ -1811,7 +1823,12 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         // when asked after the button is released, and deletes that folder once the drop
         // returns. When the list changed, the drag is entered again with it, so the drop sees
         // the real files (and can take them before this returns).
-        if let Some(paths) = unsafe { dropped_paths(idata_obj) }
+        // Arke: unless they aren't there yet and the drop can wait for them, asking in the
+        // background (`drop_effect.rs`, #2596).
+        let waits = crate::drop_effect::drop_may_wait()
+            && self.1.borrow().iter().any(|path| !path.exists());
+        if !waits
+            && let Some(paths) = unsafe { dropped_paths(idata_obj) }
             && *self.1.borrow() != paths
         {
             *self.1.borrow_mut() = paths.clone();
@@ -1828,15 +1845,22 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         let input = PlatformInput::FileDrop(FileDropEvent::Submit { position });
         crate::drop_effect::dropping(allowed, || {
             let paths = self.1.borrow().clone();
-            if crate::virtual_drop::is_virtual_drop(&paths)
+            if waits
+                || crate::virtual_drop::is_virtual_drop(&paths)
                 || crate::virtual_drop::is_shell_drop(&paths)
             {
-                // Virtual files, or a drop for the shell: the drop handler takes the data object.
+                // Virtual files, files to wait for, or a drop for the shell: the drop handler
+                // takes the data object.
                 crate::virtual_drop::offered_while(idata_obj, || self.handle_drag_drop(input));
             } else {
                 self.handle_drag_drop(input);
             }
         });
+        // Arke: messages are handled during the wait, each marked as busy on its own.
+        drop(busy);
+        if let Some(wait) = crate::virtual_drop::take_wait() {
+            wait();
+        }
 
         Ok(())
     }
@@ -2360,6 +2384,12 @@ thread_local! {
 /// test answers without asking; nothing during a drag is a title bar or a caption button.
 pub fn begin_modal_drag() -> ModalDragGuard {
     IN_MODAL_DRAG.with(|d| d.set(true));
+    // A finger drags with the mouse pointer under it and its left button held: Windows' loop
+    // follows those and reads no finger (#1621).
+    if let Some(at) = crate::touch_contact() {
+        crate::nudge_cursor_to(at);
+        crate::hold_button(true);
+    }
     // The loop waits for the mouse, which may be over another program the whole time: the UI
     // thread is answering, not stuck in the message that started the drag (see `ui_activity.rs`).
     crate::ui_activity::idle();
@@ -2373,6 +2403,7 @@ pub struct ModalDragGuard(());
 impl Drop for ModalDragGuard {
     fn drop(&mut self) {
         IN_MODAL_DRAG.with(|d| d.set(false));
+        crate::hold_button(false);
     }
 }
 
@@ -2400,10 +2431,15 @@ impl Drop for DispatchingInput {
     }
 }
 
+/// Whether Windows' modal drag loop of a drag out runs on this thread.
+pub(crate) fn in_modal_drag_loop() -> bool {
+    IN_MODAL_DRAG.with(Cell::get)
+}
+
 /// Whether asking the app for a hit test now could only fail: in Windows' modal drag loop, or
 /// inside an input callback.
 pub(crate) fn in_modal_drag() -> bool {
-    IN_MODAL_DRAG.with(Cell::get) || DISPATCHING_INPUT.with(Cell::get) > 0
+    in_modal_drag_loop() || DISPATCHING_INPUT.with(Cell::get) > 0
 }
 
 pub(crate) fn window_from_hwnd(hwnd: HWND) -> Option<Rc<WindowsWindowInner>> {

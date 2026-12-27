@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests for Quick Look's wheel and zoom, its folder list, its arrow keys and its size.
 
 use super::*;
@@ -42,7 +46,51 @@ fn long_text(cx: &mut TestAppContext) -> (Entity<Explorer>, &mut VisualTestConte
     (view, cx)
 }
 
-/// The wheel over Quick Look's stage: `lines` (negative = down), with `modifiers`.
+/// The pointer's shape once it is moved to `at` in the test's one window.
+pub(super) fn cursor_at(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) -> String {
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    shown_cursor(cx)
+}
+
+/// The pointer's shape in the test's one window as it is now.
+pub(super) fn shown_cursor(cx: &mut VisualTestContext) -> String {
+    cx.run_until_parked();
+    let state = cx.cx.update(|cx| cx.debug_state());
+    state["windows"][0]["cursor_style"]
+        .as_str()
+        .unwrap_or("none")
+        .to_owned()
+}
+
+/// #2693: over the text's scrollbar the pointer is the arrow up to the card's edge, and a press
+/// there scrolls; the strip that sizes the card starts beside it.
+#[gpui::test]
+fn the_text_scrollbar_has_the_arrow_up_to_the_cards_edge(cx: &mut TestAppContext) {
+    let (view, cx) = long_text(cx);
+    let text = cx.debug_bounds("ql-text").expect("the text is drawn");
+    let across = |x: gpui::Pixels| point(text.right() - x, text.bottom() - px(20.));
+    assert_eq!(cursor_at(cx, across(px(20.))), "IBeam", "over the text");
+    for x in [0.5, 4., 11.] {
+        assert_eq!(cursor_at(cx, across(px(x))), "Arrow", "{x} from the edge");
+    }
+
+    cx.simulate_click(across(px(0.5)), Modifiers::none());
+    let offset = view.update(cx, |v, cx| {
+        v.preview.read(cx).previewer.look_scroll.offset().y
+    });
+    assert!(offset < px(0.), "a page down: {offset:?}");
+
+    let grip = cx.debug_bounds("ql-resize-right").expect("the right edge");
+    assert!(grip.left() >= text.right(), "{grip:?} beside {text:?}");
+    assert_eq!(cursor_at(cx, grip.center()), "ResizeColumn");
+    cx.simulate_click(grip.center(), Modifiers::none());
+    assert!(
+        view.update(cx, |v, _| v.quick_look.open),
+        "a click on the edge closes nothing"
+    );
+}
+
+/// The wheel over Quick Look's stage:`lines` (negative = down), with `modifiers`.
 fn wheel(cx: &mut VisualTestContext, lines: f32, modifiers: Modifiers) {
     let center = cx
         .debug_bounds("ql-stage")
@@ -186,6 +234,40 @@ fn hold_to_toggle(cx: &mut VisualTestContext, view: &Entity<Explorer>, key: &'st
     assert!(!open(cx), "{key}: the repeats don't open it again");
 }
 
+/// #2700: Enter held down opens the file once, and a folder without what is in it then; the next
+/// press opens again. Each repeat opened the file, hundreds of times for a held or stuck key.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn a_held_enter_opens_once(cx: &mut TestAppContext) {
+    let shell = Arc::new(FakeShell::default());
+    let fs = held_keys_folder();
+    fs.insert_dir(r"C:\q\sub", vec![dir("deeper")]);
+    fs.insert_dir(r"C:\q\sub\deeper", Vec::new());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\q");
+    wait_until(cx, &view, "load", loaded(r"C:\q"));
+    let file = Path::new(r"C:\q").join("a.txt");
+    view.update(cx, |v, cx| v.select_index(1, cx));
+    for times in 1..=2 {
+        cx.simulate_keystrokes("enter");
+        for _ in 0..3 {
+            repeat_of(cx, "enter");
+        }
+        wait_shell("the file opened", || shell.opened.lock().len() >= times);
+        cx.run_until_parked();
+        assert_eq!(*shell.opened.lock(), vec![file.clone(); times]);
+    }
+
+    view.update(cx, |v, cx| v.select_index(0, cx));
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, &view, "the folder", loaded(r"C:\q\sub"));
+    view.update(cx, |v, cx| v.select_index(0, cx));
+    for _ in 0..3 {
+        repeat_of(cx, "enter");
+    }
+    let here = view.update(cx, |v, _| v.current_path().map(Path::to_path_buf));
+    assert_eq!(here.as_deref(), Some(Path::new(r"C:\q\sub")));
+}
+
 /// Space held down repeats: only the press itself opens or closes Quick Look, not the repeats
 /// after it, over a folder and a file, with the preview pane on or off (#1801). The keyboard
 /// reports a repeat as `is_held` (`gpui-pre-windows` `handle_keydown_msg`, bit 30 of the key
@@ -283,6 +365,38 @@ fn a_held_key_of_the_command_toggles_it_once_whichever_key_it_is(cx: &mut TestAp
     cx.run_until_parked();
     view.update(cx, |v, cx| v.select_index(1, cx));
     hold_to_toggle(cx, &view, "f3");
+}
+
+/// With Quick Look on another key, Space selects as in File Explorer: the first item, or the one
+/// the keyboard was on (#2327). In a name being typed it stays a letter.
+#[gpui::test]
+fn space_selects_once_quick_look_has_another_key(cx: &mut TestAppContext) {
+    let fs = held_keys_folder();
+    fs.add_file(Path::new(r"C:\q"), "b two.txt", 1);
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\q");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\q"));
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+            let keys = vec!["f3".to_owned()];
+            s.update(
+                |st| drop(st.shortcuts.insert("quick_look".to_owned(), keys)),
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    let selected = |cx: &mut VisualTestContext| view.update(cx, |v, _| selected_names(v));
+    assert!(selected(cx).is_empty());
+    cx.simulate_keystrokes("space");
+    assert_eq!(selected(cx), ["sub"]);
+    cx.simulate_keystrokes("down escape");
+    assert!(selected(cx).is_empty());
+    cx.simulate_keystrokes("space");
+    assert_eq!(selected(cx), ["a.txt"], "where the keyboard was");
+    assert!(!view.update(cx, |v, _| v.quick_look.open));
+    cx.simulate_keystrokes("b space t");
+    assert_eq!(selected(cx), ["b two.txt"]);
 }
 
 /// Arrow keys held in Quick Look still step through the files, one for each repeat.
@@ -539,10 +653,11 @@ fn left_and_right_step_through_the_items_in_quick_look(cx: &mut TestAppContext) 
     assert!(view.update(cx, |v, _| v.quick_look.open));
 }
 
-/// With the preview pane open, Up and Down in Quick Look over icons step by the columns the grid
-/// has beside the pane: the pane keeps its room, so the list behind doesn't reflow wider (#1483).
+/// Up and Down in Quick Look over icons go to the previous and next item too: the rows of the grid
+/// can't be seen behind it (#2774). The preview pane keeps its room meanwhile, so the list behind
+/// doesn't reflow wider (#1483).
 #[gpui::test]
-fn up_and_down_in_quick_look_keep_the_columns_the_pane_leaves(cx: &mut TestAppContext) {
+fn up_and_down_in_quick_look_step_through_the_icons(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_many(r"C:\many", 300);
     let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\many");
@@ -563,19 +678,25 @@ fn up_and_down_in_quick_look_keep_the_columns_the_pane_leaves(cx: &mut TestAppCo
         v.display.preview_pane = true;
         cx.notify();
     });
-    let cols = cols(cx);
-    assert!(1 < cols && cols < without, "the pane takes room: {cols}");
+    let beside = cols(cx);
+    assert!(
+        1 < beside && beside < without,
+        "the pane takes room: {beside}"
+    );
     view.update(cx, |v, cx| v.select_index(0, cx));
     cx.simulate_keystrokes("space");
     assert!(view.update(cx, |v, _| v.quick_look.open));
     cx.run_until_parked();
-    cx.simulate_keystrokes("down down");
+    cx.simulate_keystrokes("down down down up");
     cx.run_until_parked();
-    assert_eq!(
-        view.update(cx, |v, _| v.cursor),
-        Some(2 * cols),
-        "two rows down"
-    );
+    assert_eq!(view.update(cx, |v, _| v.cursor), Some(2), "item by item");
+    assert_eq!(cols(cx), beside, "the pane keeps its room");
+    // Closed, they go by rows again.
+    cx.simulate_keystrokes("escape");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down");
+    assert_eq!(view.update(cx, |v, _| v.cursor), Some(2 + beside));
 }
 
 fn saved_look(cx: &mut VisualTestContext) -> (Option<u16>, Option<u16>) {

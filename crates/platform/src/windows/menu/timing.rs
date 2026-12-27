@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Where the time of one extension's menu goes (#1925).
 //!
 //! The lower part of the right-click menu, the other programs' items, sometimes takes seconds

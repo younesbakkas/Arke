@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Folding the delta into a new index without walking again, written as it is worked out
 //! ([`MergePlan`]): the new index is never put together in memory first, so a merge holds the
 //! delta and a few bits per item, not a second copy of the index.

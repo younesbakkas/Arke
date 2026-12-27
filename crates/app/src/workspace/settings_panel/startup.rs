@@ -1,15 +1,20 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The rows about how Arke starts and runs: starting with Windows, the tray and staying in the
 //! background (General), where a new window opens and the single window (Tabs and windows), and
 //! opening folders in place of File Explorer, Win+E and the Start menu (Integration). A portable
 //! copy writes nothing outside its folder, so what would is dimmed there (#345).
 
 use std::borrow::Cow;
+use std::path::Path;
 
-use gpui::{AnyElement, App, Context, div, prelude::*};
+use gpui::{AnyElement, App, ClickEvent, Context, div, prelude::*};
 use rust_i18n::t;
 
-use super::rows::{card, choice, needs, sub_row, sub_row_with, switch, switch_usable};
-use super::{Page, SettingsPanel};
+use super::rows::{Ui, card, choice_with, needs, set, sub_row, sub_row_with, switch, text_button};
+use super::{Browse, Page, SettingsEvent, SettingsPanel};
 use crate::assets::Icon;
 use crate::settings::{Settings, StartLocation};
 
@@ -64,13 +69,13 @@ pub(super) fn keep_running(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Any
         // Said before it happens, while it would (#34).
         Some(if alone {
             t!("settings.keep_running_alone")
-        } else if p.s.open_folders_in_arke {
+        } else if p.s.folders_open_in_arke() {
             t!("settings.keep_running_takeover")
         } else {
             t!("settings.keep_running_desc")
         }),
-        // The integration switches below are greyed while this is off, and keep what they were:
-        // they work again, as chosen, when it is back on (#2233).
+        // The integration switches show off while this is off, and keep what they were: they are
+        // on again, as chosen, when it is back on (#2233).
         switch("keep-running", p.s.keep_running, |st| {
             st.keep_running = !st.keep_running;
         }),
@@ -85,6 +90,7 @@ pub(super) fn start_options(home: bool) -> Vec<(StartLocation, Cow<'static, str>
         (StartLocation::ThisPc, t!("sidebar.this_pc")),
         (StartLocation::LastFolder, t!("settings.start_last")),
         (StartLocation::LastSession, t!("settings.start_session")),
+        (StartLocation::Folder, t!("settings.chosen_folder")),
     ];
     if home {
         options.insert(0, (StartLocation::HomePage, t!("home.title")));
@@ -105,13 +111,70 @@ pub(super) fn start_location(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> An
         Icon::WindowStart,
         t!("settings.start"),
         None,
-        choice(
+        choice_with(
             "start",
             &start_options(p.s.home_on()),
             start_shown(p.s),
-            |st, v| st.start_location = v,
+            unless_folder(
+                (StartLocation::Folder, p.s.start_folder.is_some()),
+                Browse::StartFolder,
+                |st, v| st.start_location = v,
+                p.ui,
+            ),
+            None,
             p.ui,
         ),
+    )
+}
+
+/// Picking an option of a dropdown whose `folder` is "a folder of your choice": it applies like
+/// any other once a folder was chosen before (`known`), else it asks for one first, and changes
+/// nothing when none is chosen ([`Browse`] sets both).
+pub(super) fn unless_folder<T: Copy + PartialEq + 'static>(
+    (folder, known): (T, bool),
+    ask: Browse,
+    apply: impl Fn(&mut Settings, T) + Clone + 'static,
+    ui: &Ui,
+) -> impl Fn(T, &mut App) + Clone + 'static {
+    let view = ui.view.clone();
+    move |value, cx| {
+        if value == folder && !known {
+            // Picked with the keyboard, the page is being updated right now.
+            let view = view.clone();
+            cx.defer(move |cx| {
+                let _ = view.update(cx, |_, cx| cx.emit(SettingsEvent::Browse(ask)));
+            });
+            return;
+        }
+        let apply = apply.clone();
+        set(cx, move |st| apply(st, value));
+    }
+}
+
+/// The line under such a dropdown: the folder, and Browse to choose another.
+pub(super) fn folder_row(
+    id: &'static str,
+    folder: Option<&Path>,
+    ask: Browse,
+    cx: &Context<SettingsPanel>,
+) -> AnyElement {
+    sub_row_with(
+        t!("settings.folder_to_open"),
+        folder.map(|f| Cow::Owned(arke_core::path::shown_text(f))),
+        text_button(
+            id,
+            t!("settings.browse"),
+            cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(SettingsEvent::Browse(ask))),
+        ),
+    )
+}
+
+pub(super) fn start_folder(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElement {
+    folder_row(
+        "start-folder",
+        p.s.start_folder.as_deref(),
+        Browse::StartFolder,
+        cx,
     )
 }
 
@@ -130,9 +193,9 @@ pub(super) fn single_window(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> Any
 /// Explorer (the approval to register Arke for them was declined, or the setting was on before
 /// Arke asked), a line under it says so, with "Fix" to ask again (#451, #629).
 pub(super) fn takeover(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElement {
-    // Greyed with its choice kept while Arke doesn't stay in the background (#2233): it can't
-    // answer then, so nothing is registered, and the lines below have nothing to say.
-    let usable = p.s.keep_running;
+    // Off, with its choice kept, while Arke doesn't stay in the background (#2233): it can't
+    // answer then, so nothing is registered, and the lines below have nothing to say. Turned on
+    // there it keeps Arke running too, and says so first (#2542).
     // A portable copy never opens folders in Arke, whatever its settings file says (one copied
     // from a copy that wasn't portable may say on): shown off, so the dimmed switch never looks
     // on with no way to turn it off.
@@ -141,19 +204,14 @@ pub(super) fn takeover(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElem
     let row = card(
         Icon::Folder,
         t!("settings.takeover"),
-        Some(if usable {
+        Some(if p.s.keep_running {
             t!("settings.takeover_desc")
         } else {
-            t!("settings.needs_keep_running")
+            t!("settings.also_keeps_running")
         }),
-        switch_usable(
-            "takeover",
-            p.s.open_folders_in_arke && !portable,
-            usable,
-            |st| {
-                st.open_folders_in_arke = !st.open_folders_in_arke;
-            },
-        ),
+        switch("takeover", active, |st| {
+            st.open_folders(!st.folders_open_in_arke());
+        }),
     );
     unless_portable(icon_line(
         admin_line(row, active, cx),
@@ -209,26 +267,24 @@ fn admin_line(row: AnyElement, on: bool, cx: &App) -> AnyElement {
 
 /// Win+E too: a line of "Open folders in Arke", which it turns on.
 pub(super) fn win_e(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
-    // Greyed with its choice kept while Arke doesn't stay in the background (#2233).
-    let usable = p.s.keep_running;
     unless_portable(sub_row_with(
         t!("settings.win_e"),
-        Some(if usable {
+        Some(if p.s.keep_running {
             t!("settings.win_e_desc")
         } else {
-            t!("settings.needs_keep_running")
+            t!("settings.also_keeps_running")
         }),
         // Off while Arke doesn't open folders, whatever was chosen before: it does nothing then
         // (#34). The choice is kept for when folders open in Arke again.
-        switch_usable(
+        switch(
             "win-e",
-            p.s.win_e_opens_arke && p.s.open_folders_in_arke && !crate::paths::is_portable(),
-            usable,
+            p.s.win_e_opens_arke_now() && !crate::paths::is_portable(),
             |st| {
-                st.win_e_opens_arke = !(st.win_e_opens_arke && st.open_folders_in_arke);
+                let on = !st.win_e_opens_arke_now();
+                st.win_e_opens_arke = on;
                 // Only means something while Arke opens folders.
-                if st.win_e_opens_arke {
-                    st.open_folders_in_arke = true;
+                if on {
+                    st.open_folders(true);
                 }
             },
         ),

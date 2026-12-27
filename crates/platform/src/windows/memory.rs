@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What Windows offers for a program that wants to hold less memory: its signal that the system is
 //! short of it, and a way to hand the heap's free pages back. The neutral part is
 //! `crate::memory`.

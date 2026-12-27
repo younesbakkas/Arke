@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The progress bar on a window's taskbar button (`ITaskbarList3`), for file operations under way
 //! (#895).
 //!

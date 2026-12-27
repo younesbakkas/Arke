@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests for the folder tree in the sidebar (`workspace/sidebar.rs`): double-clicking a row
 //! expands it, as in File Explorer's navigation pane; the tree follows the current folder (#241);
 //! This PC collapses to its heading.
@@ -404,6 +408,45 @@ fn the_current_folder_is_scrolled_into_view(cx: &mut TestAppContext) {
     assert!(
         ws.update(cx, |ws, cx| ws.sidebar().read(cx).places_overflow()) > gpui::px(0.),
         "the places had to scroll"
+    );
+}
+
+/// #2477: so is the row of a folder on a mapped drive, which is under Network, once the slower
+/// listing of the folders above it is in.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "Windows drive letters")]
+fn the_current_folder_on_a_network_drive_is_scrolled_into_view(cx: &mut TestAppContext) {
+    let fs = fs();
+    let mut many: Vec<Entry> = (1..=40).map(|i| dir(&format!("d{i:02}"))).collect();
+    many.push(dir("zeta"));
+    fs.insert_dir(r"Z:\", many);
+    fs.insert_dir(r"Z:\zeta", vec![dir("deep")]);
+    fs.insert_dir(r"Z:\zeta\deep", Vec::new());
+    let net = Place {
+        label: "share (Z:)".into(),
+        path: PathBuf::from(r"Z:\"),
+        kind: PlaceKind::Drive {
+            remote: true,
+            space: None,
+        },
+    };
+    let (ws, cx) = window_with_places(cx, fs, r"C:\music", true, vec![net]);
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(480.)));
+    refresh(cx);
+
+    open(&ws, cx, r"Z:\zeta\deep");
+    settle(cx, "the row of deep is in view", |cx| {
+        let frame = cx.debug_bounds("sidebar-places-frame");
+        let deep = cx.debug_bounds("sidebar deep");
+        matches!(
+            (frame, deep),
+            (Some(f), Some(d))
+                if d.top() >= f.top() - gpui::px(1.) && d.bottom() <= f.bottom() + gpui::px(1.)
+        )
+    });
+    assert!(
+        ws.update(cx, |ws, cx| ws.sidebar().read(cx).places_offset()) < gpui::px(0.),
+        "the sidebar scrolled"
     );
 }
 

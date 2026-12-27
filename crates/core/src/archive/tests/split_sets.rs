@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Split archives: `x.7z.001` and `x.zip.001` sets (one archive cut into pieces), and zips written
 //! as `x.z01`, `x.z02`... with `x.zip` as the last disk (central directory with disk numbers).
 //!

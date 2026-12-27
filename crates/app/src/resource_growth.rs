@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The log's view of the system resources Arke holds (handles, GDI and USER objects, threads): a
 //! line whenever one of them has doubled since the last line, so a leak shows in an ordinary
 //! user's log as a few lines a long way apart, however slowly it grows.

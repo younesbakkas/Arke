@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The system's mounts (`/proc/self/mountinfo`), read in one place for everything that needs them:
 //! the index walk and the tree watcher (which folders of a mounted file system to go into), the
 //! platform layer (which mounts are drives) and the change service (which file system a root is

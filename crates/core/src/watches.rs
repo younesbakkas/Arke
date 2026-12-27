@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Live directory watchers, grouped by volume.
 //!
 //! A watcher keeps a directory handle open on its drive, and an open handle makes Windows refuse

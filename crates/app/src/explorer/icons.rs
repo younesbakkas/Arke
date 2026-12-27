@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Icon size of the Icons view: any size from Explorer's small icons to 256 px, past its extra
 //! large, picked with the slider in the view options flyout (`explorer/viewopts.rs`).
 //!
@@ -215,7 +219,8 @@ impl IconSize {
         let k = theme::scale_pct() as f32 / 100.;
         theme::Tile {
             w: mix(ta.w, tb.w) * k,
-            h: mix(ta.h, tb.h) * k,
+            // Two lines of the name; the pictures keep their size.
+            h: theme::height_for_text(f32::from(mix(ta.h, tb.h)), 2., 12.),
             image: px(f32::from(self.0)) * k,
             icon: mix(ta.icon, tb.icon) * k,
         }

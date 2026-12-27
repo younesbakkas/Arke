@@ -262,6 +262,15 @@ impl TreeChangeHandler for AdapterChangeHandler<'_> {
                 event_id: UIA_LiveRegionChangedEventId,
             });
         }
+        // Arke: read by a screen reader that is set to read tooltips, as Windows' own are.
+        if wrapper.name().is_some() && node.role() == Role::Tooltip {
+            let platform_node = self.context.get_or_create_platform_node(node.id());
+            let element: IRawElementProviderSimple = platform_node.into_interface();
+            self.queue.push(QueuedEvent::Simple {
+                element,
+                event_id: UIA_ToolTipOpenedEventId,
+            });
+        }
         if wrapper.is_selection_item_pattern_supported() && wrapper.is_selected() {
             self.handle_selection_state_change(node, true);
         }

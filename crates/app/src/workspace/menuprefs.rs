@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Settings › Context menu: the names of Arke's own menu entries, as the menu names them (the
 //! box of hidden entries of `menu_editor.rs` shows them), and the extra "Open with" programs.
 //!
@@ -75,7 +79,12 @@ pub(in crate::workspace) struct RowKeys {
 impl RowKeys {
     /// The focus of each row drawn now (its `keys`), the one Tab stops at among them. Rows no
     /// longer drawn let theirs go.
-    fn handles(&self, keys: &[String], window: &Window, cx: &mut App) -> Rc<[FocusHandle]> {
+    pub(in crate::workspace) fn handles(
+        &self,
+        keys: &[String],
+        window: &Window,
+        cx: &mut App,
+    ) -> Rc<[FocusHandle]> {
         let mut handles: Vec<FocusHandle> = {
             let mut focus = self.focus.borrow_mut();
             focus.retain(|key, _| keys.contains(key));
@@ -94,24 +103,18 @@ impl RowKeys {
     }
 }
 
-/// `row`, row `at` of the programs' list whose rows' focus are `stops`, read by screen readers as
-/// an item named `name`. `page`: where the keyboard goes when the last row is removed.
-fn keyed_row(
+/// `row`, row `at` of a list (the programs, the user's commands) whose rows' focus are `stops`,
+/// read by screen readers as an item named `name`; Delete runs `remove`.
+pub(in crate::workspace) fn keyed_row(
     row: gpui::Stateful<gpui::Div>,
-    (key, name): (&str, SharedString),
+    name: SharedString,
     (stops, at): (&Rc<[FocusHandle]>, usize),
-    (rows, page): (&RowKeys, &FocusHandle),
+    remove: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    let remove = {
-        let (rows, page, key) = (rows.clone(), page.clone(), key.to_owned());
-        move |_: &RemoveRow, window: &mut Window, cx: &mut App| {
-            remove_row(&key, (&rows, &page), window, cx);
-        }
-    };
     let row = row.a11y(gpui::Role::ListItem, name);
     crate::keynav::list_row(row, Rc::clone(stops), at, crate::keynav::RowFocus::Ring)
         .key_context(ROW_CONTEXT)
-        .on_action(remove)
+        .on_action(move |_: &RemoveRow, window: &mut Window, cx: &mut App| remove(window, cx))
 }
 
 /// Delete on the program `key`: removes it, and puts the keyboard on the row after it, or the one
@@ -170,8 +173,10 @@ pub(crate) const MENU_PREFS: &[MenuPref] = &[
     entry("open", Icon::Open, &["menu.open"]),
     entry("open_as_folder", Icon::Folder, &["menu.open_as_folder"]),
     entry("new_tab", Icon::TabOpen, &["menu.open_in_new_tab"]),
+    entry("new_folder", Icon::FolderPlus, &["menu.new_folder"]),
     entry("new", Icon::Plus, &["menu.new"]),
     entry("paste", Icon::Paste, &["menu.paste"]),
+    entry("paste_shortcut", Icon::External, &["menu.paste_shortcut"]),
     entry("undo", Icon::Undo, &["menu.undo"]),
     entry(
         "view",
@@ -189,7 +194,12 @@ pub(crate) const MENU_PREFS: &[MenuPref] = &[
         Icon::ViewList,
         &["sidebar.move_to_list", "sidebar.move_to_tiles"],
     ),
-    entry("rename_place", Icon::Rename, &["menu.rename"]),
+    entry("move_group", Icon::Folder, &["sidebar.move_to_group"]),
+    entry(
+        "rename_place",
+        Icon::Rename,
+        &["menu.rename", "sidebar.change_icon"],
+    ),
     entry("hide_place", Icon::EyeOff, &["sidebar.hide_place"]),
     entry("disconnect", Icon::Power, &["sidebar.disconnect_drive"]),
     entry("eject", Icon::ArrowUp, &["sidebar.eject"]),
@@ -226,6 +236,7 @@ pub(crate) const MENU_PREFS: &[MenuPref] = &[
         &["menu.go_to_link_target", "menu.open_file_location"],
     ),
     entry("open_with", Icon::OpenWith, &["menu.open_with_menu"]),
+    entry("tags", Icon::Tag, &["tag.list"]),
     entry("shelf", Icon::Shelf, &["menu.add_to_shelf"]),
     entry(
         "cloud",
@@ -298,9 +309,13 @@ fn open_with_card(
                     let key = key.clone();
                     move || format!("openwith-row {key}")
                 }),
-            (key.as_str(), name.clone().into()),
+            name.clone().into(),
             (&stops, ix),
-            keys,
+            {
+                // Where the keyboard goes when the last row is removed: the page.
+                let (rows, page, key) = (keys.0.clone(), keys.1.clone(), key.clone());
+                move |window, cx| remove_row(&key, (&rows, &page), window, cx)
+            },
         );
         programs.push(
             el.when(ix > 0, |d| d.border_t_1().border_color(theme::line()))
@@ -424,6 +439,7 @@ mod tests {
         let menu = [
             include_str!("../explorer/menu/build.rs"),
             include_str!("../explorer/menu/open_with.rs"),
+            include_str!("../explorer/menu/tags.rs"),
             include_str!("../explorer/menu.rs"),
             // The rows of a place's menu, and the samples Settings draws.
             include_str!("../explorer/menu/sample.rs"),

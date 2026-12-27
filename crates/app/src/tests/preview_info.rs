@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests for the details under a preview: the side pane's Info list and Quick Look's.
 
 use super::*;
@@ -111,14 +115,83 @@ fn narrow_preview_pane_shows_every_detail_in_full(cx: &mut TestAppContext) {
         actions.top() >= name.bottom(),
         "actions below the name: {actions:?} / {name:?}"
     );
-    // The type label is wider than the value column: it takes two lines where the size takes one.
+    // A word of the type label is wider than the room beside the labels: each value goes under
+    // its label.
+    let label = bounds(cx, "pane-info-label-0");
     let kind = bounds(cx, "pane-info-value-0");
-    let size = bounds(cx, "pane-info-value-1");
-    assert!(
-        kind.size.height > size.size.height * 1.5,
-        "the type wraps: {kind:?} / {size:?}"
-    );
+    assert!(kind.top() >= label.bottom(), "{kind:?} / {label:?}");
     assert!(kind.right() <= name.right() + px(1.), "inside the pane");
+}
+
+/// Width of `text` as the Info list draws it.
+fn info_text_width(cx: &mut VisualTestContext, text: &str) -> Pixels {
+    let run = gpui::TextRun {
+        len: text.len(),
+        font: crate::theme::ui_font_at(gpui::FontWeight::NORMAL),
+        color: gpui::Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let text = gpui::SharedString::from(text.to_owned());
+    cx.update(|window, _| {
+        window
+            .text_system()
+            .shape_line(text, crate::theme::fs_12(), &[run], None)
+            .width
+    })
+}
+
+/// In the narrowest pane, languages with long labels leave no value squeezed: each one is as wide
+/// as its widest word, beside its label or under it. With room, they are beside again.
+#[gpui::test]
+fn long_labels_never_squeeze_a_value(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\p", vec![long_file()]);
+    let (view, cx) = setup(cx, fs, Arc::new(FakeShell::default()), r"C:\p");
+    wait_until(cx, &view, "load", loaded(r"C:\p"));
+    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+    cx.update(|_, cx| crate::prefs::set_preview_width(Some(px(220.)), cx));
+    view.update(cx, |v, cx| {
+        v.display.preview_pane = true;
+        cx.notify();
+    });
+    cx.simulate_keystrokes("down");
+    wait_until_app(cx, &view, "previewed", previewed);
+    for locale in ["de", "ru", "uk"] {
+        rust_i18n::set_locale(locale);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let rows = info_rows(cx);
+        assert_eq!(rows.len(), 5, "{locale}: {rows:?}");
+        for (ix, (_, value)) in rows.iter().enumerate() {
+            let id: &'static str = Box::leak(format!("pane-info-value-{ix}").into_boxed_str());
+            let id_label: &'static str =
+                Box::leak(format!("pane-info-label-{ix}").into_boxed_str());
+            let drawn = bounds(cx, id);
+            let label = bounds(cx, id_label);
+            assert!(
+                drawn.left() >= label.right() || drawn.top() >= label.bottom(),
+                "{locale}: {drawn:?} over {label:?}"
+            );
+            for piece in value.split(|c: char| c.is_whitespace() || c == '\\') {
+                let needed = info_text_width(cx, piece);
+                assert!(
+                    drawn.size.width + px(1.) >= needed,
+                    "{locale}: {piece:?} needs {needed:?}, has {drawn:?}"
+                );
+            }
+        }
+    }
+
+    rust_i18n::set_locale("en");
+    cx.update(|_, cx| crate::prefs::set_preview_width(Some(px(420.)), cx));
+    view.update(cx, |_, cx| cx.notify());
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let label = bounds(cx, "pane-info-label-0");
+    let kind = bounds(cx, "pane-info-value-0");
+    assert!(kind.left() >= label.right(), "{kind:?} / {label:?}");
 }
 
 /// A short window: the preview gives up height so the name and every detail below it stay inside
@@ -295,6 +368,68 @@ fn a_video_previews_a_frame(cx: &mut TestAppContext) {
         .map(|(_, value)| value.as_str())
         .collect();
     assert_eq!(shown, ["1920 × 1080"], "{rows:?}");
+}
+
+/// Files of types Arke doesn't know (#1037, #365): the picture a program registered for the type
+/// makes comes first, without a size it isn't the file's; else a text shows as text, and anything
+/// that isn't one shows nothing, also when only its end isn't.
+#[gpui::test]
+fn types_arke_does_not_know_preview_what_they_hold(cx: &mut TestAppContext) {
+    crate::type_facts::THUMBNAILS.start(|ext| ext == "cdr9", || {});
+    let dir = r"C:\unknown";
+    let words = "; keys\r\n".repeat(200);
+    let mut turns = words.clone().into_bytes();
+    turns.extend([1, 2, 3]);
+    let contents = [
+        ("a.cdr9", b"plain words, as it happens".to_vec()),
+        ("b.ahk9", words.into_bytes()),
+        ("c.sav9", vec![0x9c, 0x11, 0xf3, 0x07, 0x88]),
+        ("d.sav9", turns),
+        ("broken.cdr9", b"words again".to_vec()),
+    ];
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        dir,
+        contents
+            .iter()
+            .map(|(name, content)| file(name, content.len() as u64))
+            .collect(),
+    );
+    for (name, content) in contents {
+        fs.set_content(Path::new(dir).join(name), content);
+    }
+    let (view, cx) = setup(cx, fs, Arc::default(), dir);
+    wait_until(cx, &view, "load", loaded(dir));
+    view.update(cx, |v, cx| {
+        v.display.preview_pane = true;
+        cx.notify();
+    });
+    let dimensions = t!("preview.dimensions").to_string();
+    for (name, shows) in [
+        ("a.cdr9", "picture"),
+        ("b.ahk9", "text"),
+        ("broken.cdr9", "text"),
+        ("c.sav9", "nothing"),
+        ("d.sav9", "nothing"),
+    ] {
+        cx.simulate_keystrokes("down");
+        wait_until_app(cx, &view, name, |v, cx| {
+            previewed(v, cx)
+                && v.preview
+                    .read(cx)
+                    .shown()
+                    .is_some_and(|p| &*p.entry.name == name)
+        });
+        let body = view.update(cx, |v, cx| match &v.preview.read(cx).shown()?.body {
+            PreviewBody::Image { .. } => Some("picture"),
+            PreviewBody::Text { .. } => Some("text"),
+            PreviewBody::Nothing => Some("nothing"),
+            _ => None,
+        });
+        assert_eq!(body, Some(shows), "{name}");
+        let rows = info_rows(cx);
+        assert!(rows.iter().all(|(key, _)| *key != dimensions), "{rows:?}");
+    }
 }
 
 /// A HEIC picture, which Arke can't decode, previews the picture Windows' provider for it makes

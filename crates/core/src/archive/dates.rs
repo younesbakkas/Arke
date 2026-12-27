@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The modification dates archives keep, given to what is extracted (#1544).
 //!
 //! A file gets its date while it is still open from being written (`write_new_file`), which costs
@@ -5,7 +9,7 @@
 //! the whole archive is out, and only those the extraction made: one that was there is the user's.
 
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -144,28 +148,8 @@ pub(super) fn set_file(file: &File, modified: Option<SystemTime>) {
 /// file's.
 pub(super) fn set_folders(dest: &Path, folders: &[(PathBuf, SystemTime)]) {
     for (rel, time) in folders {
-        if let Ok(folder) = open_folder(&dest.join(rel)) {
-            let _ = folder.set_modified(*time);
-        }
+        let _ = crate::fs::set_modified(&dest.join(rel), *time);
     }
-}
-
-#[cfg(windows)]
-fn open_folder(path: &Path) -> std::io::Result<File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    /// Only the dates are written.
-    const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
-    /// What opening a folder takes.
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    fs::OpenOptions::new()
-        .access_mode(FILE_WRITE_ATTRIBUTES)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)
-}
-
-#[cfg(not(windows))]
-fn open_folder(path: &Path) -> std::io::Result<File> {
-    fs::OpenOptions::new().read(true).open(path)
 }
 
 #[cfg(test)]

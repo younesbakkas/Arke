@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Settings › General: the language, how Arke starts and stays in the background (`startup.rs`
 //! draws those), and the settings' own data: the backup and "Reset all" (`reset.rs`). The
 //! portable copy's note heads this page and Integration.

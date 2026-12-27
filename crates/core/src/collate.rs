@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Name order as File Explorer has it (#331): Windows' sort keys for the user's language, with
 //! numbers compared as numbers and case ignored. Arke's own order (`sort::natural_cmp`) compared
 //! everything that isn't ASCII by code point, so names in Japanese, Chinese and other scripts came

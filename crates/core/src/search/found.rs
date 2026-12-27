@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What a subfolder search keeps of the items it came across, for as long as its results are
 //! shown (#1912: a search below a whole drive kept an entry, a path and a name of its own for each
 //! of up to two million items, over a gigabyte).

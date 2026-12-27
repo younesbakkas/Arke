@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The archives that are open as folders: [`Archives`] is the app's [`ArchiveFs`], and what takes
 //! items out of them.
 //!
@@ -631,6 +635,26 @@ impl Archives {
         }
     }
 
+    /// Whether `place` is a folder; `None` when that can't be told. Reads the archive's list of
+    /// contents if need be, and asks nobody.
+    pub fn is_folder(&self, place: &ArchivePath) -> Option<bool> {
+        let Source { tree, .. } = self.source(place, None).ok()?;
+        let item = tree.find(place.inner())?;
+        Some(tree.node(item).is_dir)
+    }
+
+    /// Whether [`Self::change`] could change the zip `place` is in, as far as that can be told
+    /// without writing: why not otherwise. Asks nobody.
+    pub fn can_change(&self, place: &ArchivePath) -> Result<(), TakeError> {
+        let refused = |reason| TakeError::from(ArchiveError::Unchangeable { reason });
+        if let Some(reason) = fixed_by_name(place) {
+            return Err(refused(reason));
+        }
+        let Source { file, tree } = self.source(place, None)?;
+        tree.changeable().map_err(refused)?;
+        Ok(archive::check_replaceable(&file)?)
+    }
+
     /// The security zone the archive `place` is in came from (3 is the internet), if Windows
     /// marked the file.
     pub fn zone(place: &ArchivePath) -> Option<u32> {
@@ -696,6 +720,7 @@ impl Archives {
             local_time: &*self.config.local_time,
             password,
             workers: job.workers,
+            taken: None,
         }
     }
 

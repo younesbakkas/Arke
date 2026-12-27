@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Keyboard reach (#795): every dialog, menu, list and page is listed in [`SURFACES`], and each
 //! kind is held to the same rules, the ones a screen reader user depends on:
 //!
@@ -318,7 +322,13 @@ fn on_a_file(ws: &Entity<Workspace>, cx: &mut VisualTestContext) {
 /// The keyboard on the pane row's button named `name` (F6 from the list, then the arrows).
 fn row_to(ws: &Entity<Workspace>, cx: &mut VisualTestContext, name: &str) {
     on_a_file(ws, cx);
-    // F6 until the pane row, however many areas come before it (no sidebar tree when it is
+    to_bar_button(cx, name);
+}
+
+/// From the list, a folder's or the Recycle Bin's: the keyboard on the button named `name` of the
+/// row of buttons above it.
+pub(super) fn to_bar_button(cx: &mut VisualTestContext, name: &str) {
+    // F6 until the row, however many areas come before it (no sidebar tree when it is
     // collapsed).
     for _ in 0..6 {
         cx.simulate_keystrokes("f6");
@@ -336,7 +346,7 @@ fn row_to(ws: &Entity<Workspace>, cx: &mut VisualTestContext, name: &str) {
         }
         cx.simulate_keystrokes("right");
     }
-    panic!("the pane row has no {name} button");
+    panic!("the row has no {name} button");
 }
 
 fn open_recycle_page(_: &Entity<Workspace>, cx: &mut VisualTestContext) {
@@ -413,10 +423,19 @@ const SURFACES: &[Surface] = &[
         sources: &["dialog:recycle-ask"],
     },
     Surface {
-        name: "workspaces",
+        name: "a new workspace",
         kind: Kind::Dialog,
-        open: |_, cx| cx.dispatch_action(crate::workspace::OpenWorkspaces),
-        sources: &["dialog:workspaces-panel"],
+        open: |_, cx| super::tabs::open_workspace_card(cx),
+        sources: &["dialog-role:workspace/workspace_card.rs"],
+    },
+    Surface {
+        name: "a workspace's icon",
+        kind: Kind::Dialog,
+        open: |_, cx| {
+            super::tabs::save_workspace(cx, "Work");
+            super::tabs::pick_for_workspace(cx, "Work", &t!("sidebar.change_icon"));
+        },
+        sources: &["dialog-role:workspace/workspace_card.rs"],
     },
     Surface {
         name: "remove Arke",
@@ -459,6 +478,26 @@ const SURFACES: &[Surface] = &[
         sources: &["dialog-role:palette.rs", "list:palette.rs"],
     },
     Surface {
+        name: "list of tags",
+        kind: Kind::Dialog,
+        // As F6 opens it, from the list of files.
+        open: |ws, cx| {
+            on_a_file(ws, cx);
+            let view = view_of(ws, cx);
+            cx.update(|window, cx| view.update(cx, |v, cx| v.hold_tag_list(window, cx)));
+        },
+        sources: &[
+            "dialog-role:explorer/tagging/list.rs",
+            "list:explorer/tagging/list.rs",
+        ],
+    },
+    Surface {
+        name: "highlights",
+        kind: Kind::Page,
+        open: super::whats_new_steps::open_steps,
+        sources: &[],
+    },
+    Surface {
         name: "Quick look",
         kind: Kind::Overlay,
         open: |ws, cx| {
@@ -474,7 +513,17 @@ const SURFACES: &[Surface] = &[
             row_to(ws, cx, &t!("view.sort"));
             press(cx, "enter");
         },
-        sources: &["dialog-role:explorer/sortopts.rs"],
+        sources: &["dialog-role:explorer/sort_flyout.rs"],
+    },
+    Surface {
+        name: "Recycle Bin sort flyout",
+        kind: Kind::Dialog,
+        open: |ws, cx| {
+            open_recycle_page(ws, cx);
+            to_bar_button(cx, &t!("view.sort"));
+            press(cx, "enter");
+        },
+        sources: &["dialog-role:explorer/sort_flyout.rs"],
     },
     Surface {
         name: "view options flyout",
@@ -691,7 +740,7 @@ const IN_THE_FULL_SIDEBAR: &[&str] = &["sidebar menu"];
 /// Pages that are nothing but their own controls (no search box, no path bar): with the sidebar
 /// collapsed they are the window's only area and F6 rightly stays put, so the changed settings
 /// keep the sidebar for them.
-const ONE_AREA_PAGES: &[&str] = &["welcome page"];
+const ONE_AREA_PAGES: &[&str] = &["highlights", "welcome page"];
 
 /// Opens `surface` in a fresh window set up as `setup` says and checks its kind's rules; the
 /// problems found.
@@ -777,6 +826,53 @@ fn close_windows(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
 }
 
+/// The controls of the open dialog Tab didn't come to (`reached`, by description; `stops`, by id),
+/// nor the arrows in a group whose items take the focus themselves. `count` is how many there are.
+fn never_reached(
+    cx: &mut VisualTestContext,
+    mut reached: BTreeSet<String>,
+    stops: &BTreeSet<accesskit::NodeId>,
+    count: usize,
+) -> Vec<String> {
+    let screen = Screen::read(cx);
+    let root = dialog_root(&screen);
+    let now = root.as_ref().map_or_else(Vec::new, controls_of);
+    let mut missed: Vec<_> = now
+        .iter()
+        .filter(|(node, within)| {
+            !reached.contains(&desc(node)) && !within.is_some_and(|w| stops.contains(&w))
+        })
+        .map(|(node, within)| (desc(node), *within))
+        .collect();
+    drop(screen);
+    // Tab lands on one of the group's items, and the arrows go on from there.
+    let groups: BTreeSet<_> = missed.iter().filter_map(|(_, within)| *within).collect();
+    for group in groups {
+        for _ in 0..count + 4 {
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+            let screen = Screen::read(cx);
+            let at = screen.focused().map(|n| n.id());
+            let in_group = screen.nodes().any(|n| {
+                n.id() == group && n.descendants().iter().any(|item| Some(item.id()) == at)
+            });
+            if in_group {
+                break;
+            }
+        }
+        for _ in 0..count {
+            cx.simulate_keystrokes("down");
+            cx.run_until_parked();
+            reached.extend(Screen::read(cx).focused().map(|n| desc(&n)));
+        }
+    }
+    missed.retain(|(at, _)| !reached.contains(at));
+    missed
+        .iter()
+        .map(|(at, _)| format!("Tab never reaches {at}"))
+        .collect()
+}
+
 fn check_dialog(
     surface: &Surface,
     ws: &Entity<Workspace>,
@@ -827,16 +923,7 @@ fn check_dialog(
             }
         }
     }
-    let screen = Screen::read(cx);
-    let root = dialog_root(&screen);
-    let now = root.as_ref().map_or_else(Vec::new, controls_of);
-    for (node, within) in &now {
-        let ok = reached.contains(&desc(node)) || within.is_some_and(|w| stops.contains(&w));
-        if !ok {
-            problems.push(format!("Tab never reaches {}", desc(node)));
-        }
-    }
-    drop(screen);
+    problems.extend(never_reached(cx, reached, &stops, controls.len()));
     // A flyout a press leaves open on the same choices: Enter and Space press them all in one
     // window each.
     if STAYS_OPEN.contains(&surface.name) {
@@ -855,7 +942,9 @@ fn check_dialog(
     let pressable: Vec<String> = controls
         .iter()
         .filter(|(d, within)| {
-            within.is_none() && PRESSED.iter().any(|r| d.starts_with(&format!("{r} ")))
+            within.is_none()
+                && PRESSED.iter().any(|r| d.starts_with(&format!("{r} ")))
+                && !OPENS_WINDOWS_DIALOG.iter().any(|b| d.starts_with(b))
         })
         .map(|(d, _)| d.clone())
         .collect();
@@ -936,7 +1025,11 @@ fn press_in(
 
 /// Flyouts a press leaves open on the same choices: their choices are pressed one after the other
 /// in one window for each key ([`press_along`]), not each in a window of its own.
-const STAYS_OPEN: &[&str] = &["sort flyout"];
+const STAYS_OPEN: &[&str] = &["sort flyout", "Recycle Bin sort flyout"];
+
+/// Buttons that open Windows' own dialog, which a screen reader reads and the tests' shell
+/// doesn't have.
+const OPENS_WINDOWS_DIALOG: &[&str] = &["Button \"Choose a file…\""];
 
 /// What the keyboard is on: its description, whether a press leaves it as it is (the choice made
 /// already, which a screen reader reads as chosen, or a grey one, read as unavailable) and whether
@@ -1058,7 +1151,8 @@ fn press_submenu(cx: &mut VisualTestContext, key: &'static str, row: &str) -> Ve
     }
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    if focus_now(cx).map(|f| f.1).as_deref() != Some(row) {
+    // By what it does, not its name: that may be the choice just made in the submenu.
+    if focused_choice(cx).is_none_or(|(_, _, opens)| !opens) {
         problems.push(format!("Esc in the submenu of {row} doesn't go back to it"));
     }
     problems
@@ -1086,9 +1180,11 @@ fn check_menu(
             let key = n.json()["aria"]["access_key"].as_str();
             key.filter(|k| !k.is_empty()).map(str::to_owned)
         };
-        // A menu with access keys (a Windows menu's underlined letters) has one on every item.
+        // A menu with access keys (a Windows menu's underlined letters) has one on every item,
+        // but for one whose every letter another row has (`NO_KEY` in `explorer/menu/access.rs`).
+        let keyless = |n: &Node<'_>| n.label() == t!("tag.list");
         if all.iter().any(|n| access(n).is_some()) {
-            for item in all.iter().filter(|n| access(n).is_none()) {
+            for item in all.iter().filter(|n| access(n).is_none() && !keyless(n)) {
                 problems.push(format!("{} tells no access key", desc(item)));
             }
         }
@@ -1099,8 +1195,9 @@ fn check_menu(
             .filter(|n| access(n).is_none())
             .map(desc)
             .collect();
-        (ids(&root), items)
+        (ids(&root), (items, all.len()))
     };
+    let (items, rows) = items;
     match focus_now(cx) {
         Some((id, _)) if inside.contains(&id) => {}
         other => problems.push(format!(
@@ -1109,7 +1206,7 @@ fn check_menu(
         )),
     }
     let mut reached = BTreeSet::new();
-    for _ in 0..items.len() + 2 {
+    for _ in 0..rows + 2 {
         cx.simulate_keystrokes("down");
         cx.run_until_parked();
         if let Some((_, at)) = focus_now(cx) {
@@ -1344,13 +1441,17 @@ keyboard_reach_tests! {
     network_drive_by_keyboard => "network drive",
     archive_password_by_keyboard => "archive password",
     empty_bin_by_keyboard => "empty the Recycle Bin",
-    workspaces_by_keyboard => "workspaces",
+    new_workspace_by_keyboard => "a new workspace",
+    workspace_icon_by_keyboard => "a workspace's icon",
     #[cfg_attr(not(windows), ignore = "the uninstaller is Windows only")]
     remove_arke_by_keyboard => "remove Arke",
     reset_settings_by_keyboard => "reset settings",
     command_palette_by_keyboard => "command palette",
+    highlights_by_keyboard => "highlights",
+    tag_list_by_keyboard => "list of tags",
     quick_look_by_keyboard => "Quick look",
     sort_flyout_by_keyboard => "sort flyout",
+    recycle_sort_flyout_by_keyboard => "Recycle Bin sort flyout",
     view_options_by_keyboard => "view options flyout",
     file_menu_by_keyboard => "file menu",
     home_menu_by_keyboard => "Home menu",

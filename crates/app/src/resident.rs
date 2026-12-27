@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Running in the background with no window (tray only, or autostart at sign-in): Arke gives back
 //! what it doesn't need until a window opens again.
 //!

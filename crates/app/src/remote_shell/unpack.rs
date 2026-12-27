@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What comes out of archives, in the shell layer ([`RemoteShell`]), with
 //! [`arke_core::archive_service`] for what servers have a connection for. The file operations are
 //! in `archive_ops`.
@@ -13,23 +17,28 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use arke_core::archive::ExtractProgress;
+use arke_core::archive::{ArchiveError, ExtractProgress};
 use arke_core::archive_path::{ArchivePath, in_archive};
 use arke_core::archive_service::{ArchiveConfig, Archives, Job, Question, TakeError};
 use arke_core::failure::FailReason;
-use arke_core::site::{Site, site_of};
+use arke_core::site::{Site, off_disk, site_of};
 use arke_remote::hub::local_name;
 use arke_remote::{RemoteError, Remotes};
 use parking_lot::Mutex;
 
 use super::{RemoteShell, StageGuard, all_on_disk, on_disk, stage_dir};
 use crate::archive_password::PasswordQuestion;
-use crate::shell::{ItemFailure, Landing, OpProgress, Placed, Seen, SettledOp, Shell, ShellError};
+use crate::explorer::elevate::no_room;
+use crate::shell::{
+    FileOp, ItemFailure, Landing, OpOutcome, OpProgress, Placed, Seen, SettledOp, Shell,
+    ShellError, WindowRef,
+};
 
 /// How long the list of an archive's contents is kept after it was last asked for.
 const KEEP_TREES: Duration = Duration::from_mins(10);
@@ -281,6 +290,152 @@ impl RemoteShell {
         })
     }
 
+    /// The refusal, when the folders `items` go to keep the user from making them there and an
+    /// administrator could: known before anything is taken out.
+    fn refused_there(&self, items: &[Placed]) -> Result<(), ShellError> {
+        let mut folders: Vec<(&Path, bool, bool)> = Vec::new();
+        for item in items {
+            let Some(place) = place_of(&item.source) else {
+                continue;
+            };
+            let is_folder = self.archives()?.is_folder(&place);
+            let (file, folder) = (is_folder == Some(false), is_folder == Some(true));
+            match folders.iter_mut().find(|(at, ..)| *at == item.folder) {
+                Some((_, files, dirs)) => {
+                    *files |= file;
+                    *dirs |= folder;
+                }
+                None => folders.push((&item.folder, file, folder)),
+            }
+        }
+        for (folder, files, dirs) in folders {
+            if (files || dirs)
+                && self.inner.can_elevate(&[folder.to_path_buf()])
+                && let Some(error) = self.inner.refuses_new(folder, files, dirs)
+            {
+                return Err(ShellError::Io(error));
+            }
+        }
+        Ok(())
+    }
+
+    /// Why `items` couldn't leave their archives once they are in place: asked before a move
+    /// asks for permission, so it doesn't end as a copy.
+    fn gives_up(&self, items: &[Placed]) -> Result<(), ShellError> {
+        let mut known: Vec<PathBuf> = Vec::new();
+        for place in items.iter().filter_map(|item| place_of(&item.source)) {
+            let file = place.file();
+            if known.iter().any(|known| known == file) {
+                continue;
+            }
+            self.archives()?.can_change(&place)?;
+            // A changed zip is written beside the old one first.
+            if let Some(folder) = file.parent()
+                && let Some(source) = self.inner.refuses_new(folder, true, false)
+            {
+                let path = folder.to_path_buf();
+                return Err(TakeError::from(ArchiveError::Create { path, source }).into());
+            }
+            known.push(file.to_path_buf());
+        }
+        Ok(())
+    }
+
+    /// A copy or move out of archives to a folder only administrators may change: the items are
+    /// taken out as the user, into a staging folder, and only copied from there as administrator,
+    /// who never reads or writes an archive. Each is in a folder of its own there, so it keeps its
+    /// name. A move then deletes from the archives, as the user, what really got there.
+    pub(super) fn copy_out_as_admin(
+        &self,
+        op: &SettledOp,
+        owner: Option<WindowRef>,
+        progress: &Arc<OpProgress>,
+    ) -> Result<OpOutcome, ShellError> {
+        let (FileOp::Copy { dest, .. } | FileOp::Move { dest, .. }) = &op.op else {
+            return Err(ShellError::NotInArchive);
+        };
+        if op.is_move() {
+            // Other items would have to be moved as administrator.
+            if !op.items.iter().all(|item| in_archive(&item.source)) {
+                return Err(ShellError::NotInArchive);
+            }
+            self.gives_up(&op.items)?;
+        }
+        let folder = stage_dir(&self.remotes)?;
+        let _guard = StageGuard(Some(folder.clone()));
+        let mut wanted = Vec::new();
+        let mut items = op.items.clone();
+        for (n, item) in items.iter_mut().enumerate() {
+            if off_disk(&item.folder) {
+                return Err(ShellError::NotInArchive);
+            }
+            let Some(place) = place_of(&item.source) else {
+                on_disk(&item.source)?;
+                continue;
+            };
+            let own = folder.join(n.to_string());
+            std::fs::create_dir(&own)?;
+            item.source = own.join(local_name(&place.name()));
+            wanted.push((place, item.source.clone()));
+        }
+        match self.take(&wanted, progress) {
+            Err(error) if error.is_cancelled() => return Ok(OpOutcome::Cancelled),
+            Err(ShellError::Taken(TakeError::Failed(error)))
+                if error
+                    .system_error()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::StorageFull) =>
+            {
+                return Err(ShellError::Io(no_room(&folder)));
+            }
+            result => result?,
+        }
+        // The copy reports its own progress, and counts what it copies.
+        progress.reset_work();
+        progress.done.store(0, Ordering::Relaxed);
+        let staged = SettledOp {
+            op: FileOp::Copy {
+                sources: items.iter().map(|item| item.source.clone()).collect(),
+                dest: dest.clone(),
+            },
+            // Folders in an archive, which the administrator's step hears nothing of.
+            emptied: Vec::new(),
+            ..op.with_items(items)
+        };
+        let mut result = self.inner.file_op_elevated(&staged, owner, progress);
+        if let Err(ShellError::Items { failed } | ShellError::Stopped { failed, .. }) = &mut result
+        {
+            // Told of by where they are in the archive.
+            for failure in failed {
+                let at = staged
+                    .items
+                    .iter()
+                    .position(|item| failure.path.starts_with(&item.source));
+                if let Some(at) = at
+                    && let Ok(rest) = failure.path.strip_prefix(&staged.items[at].source)
+                {
+                    let source = &op.items[at].source;
+                    failure.path = if rest.as_os_str().is_empty() {
+                        source.clone()
+                    } else {
+                        source.join(rest)
+                    };
+                }
+            }
+        }
+        if !op.is_move() {
+            return result;
+        }
+        // After a cancel or a stop halfway nothing leaves: what didn't get its turn can't be told
+        // from a file that was at its place before.
+        let failed: &[ItemFailure] = match &result {
+            Ok(OpOutcome::Done) => &[],
+            Err(ShellError::Items { failed }) => failed,
+            _ => return result,
+        };
+        let gone = got_there(&op.items, &staged.items, failed);
+        self.leave_archives(&gone, &op.emptied, owner, progress, result)
+    }
+
     /// Takes `items` out, each to its path; the user may be asked for passwords.
     pub(super) fn take(
         &self,
@@ -324,6 +479,16 @@ impl RemoteShell {
         failed: &mut Vec<ItemFailure>,
     ) -> Result<Vec<(Placed, PathBuf)>, ShellError> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
+        // A move with other items in it can't go on as administrator: they would have to be
+        // moved so.
+        if (!op.is_move() || op.items.iter().all(|item| in_archive(&item.source)))
+            && let Err(refused) = self.refused_there(items)
+        {
+            if op.is_move() {
+                self.gives_up(items)?;
+            }
+            return Err(refused);
+        }
         let mut wanted = Vec::with_capacity(items.len());
         let mut out = Vec::with_capacity(items.len());
         // Files that replace one: complete beside it first.
@@ -367,6 +532,52 @@ impl RemoteShell {
             }
         }
         result.map(|()| out)
+    }
+}
+
+/// Those of `items` whose staged `copies` are where they were to go, and aren't among `failed`.
+/// Looked at, not only taken from what the engine told: what is named here leaves its archive.
+fn got_there(items: &[Placed], copies: &[Placed], failed: &[ItemFailure]) -> Vec<PathBuf> {
+    let arrived = |(item, copy): &(&Placed, &Placed)| {
+        let name = match &copy.landing {
+            Landing::Renamed(name) => Some(OsStr::new(name)),
+            Landing::Free | Landing::Replaces | Landing::Duplicate => copy.source.file_name(),
+        };
+        name.is_some_and(|name| {
+            let target = copy.folder.join(name);
+            let refused =
+                |f: &ItemFailure| f.path.starts_with(&item.source) || f.path.starts_with(&target);
+            !failed.iter().any(refused) && is_at(&copy.source, &target)
+        })
+    };
+    items
+        .iter()
+        .zip(copies)
+        .filter(arrived)
+        .map(|(item, _)| item.source.clone())
+        .collect()
+}
+
+/// Whether everything of `from` is at `to` too: each folder, and each file with its size and date,
+/// which a copy keeps.
+fn is_at(from: &Path, to: &Path) -> bool {
+    let (Ok(here), Ok(there)) = (
+        std::fs::symlink_metadata(from),
+        std::fs::symlink_metadata(to),
+    ) else {
+        return false;
+    };
+    if here.is_dir() {
+        there.is_dir()
+            && std::fs::read_dir(from).is_ok_and(|mut items| {
+                items.all(|item| {
+                    item.is_ok_and(|item| is_at(&item.path(), &to.join(item.file_name())))
+                })
+            })
+    } else {
+        there.is_file()
+            && here.len() == there.len()
+            && here.modified().ok() == there.modified().ok()
     }
 }
 

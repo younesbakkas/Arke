@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Keeps the folder handler registration (`arke_core::folder_handler`) in step with the "Open
 //! folders in Arke" setting, and implements `arke --restore-explorer`.
 //!
@@ -189,9 +193,11 @@ impl Handler {
         match folder_handler::restore(&*self.registry, &*self.backup) {
             Ok(done) => {
                 log::info!(
-                    "folder handler: restored {} values ({} left as other programs set them)",
+                    "folder handler: restored {} values ({} left as other programs set them, {} \
+                     verbs another program has a value in kept Windows' command)",
                     done.values,
-                    done.left_alone
+                    done.left_alone,
+                    done.kept
                 );
                 true
             }

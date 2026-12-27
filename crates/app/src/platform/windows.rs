@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Windows glue: the `Shell` impl (known folders, drive letters, ShellExecuteExW, time formatting)
 //! and the Windows code that needs the app. The rest of the Windows code is arke-platform's
 //! `windows` module, re-exported here so the app names it as before.
@@ -6,7 +10,9 @@ pub(crate) mod exe_follow;
 pub(crate) mod folder_com;
 pub(crate) mod folder_continue;
 pub(crate) mod folder_handler;
+pub(crate) mod late_drop;
 pub(crate) mod machine_class;
+pub(crate) mod overlay_host;
 pub(crate) mod pipe;
 pub(crate) mod placeholders;
 mod remote_clip;
@@ -31,7 +37,7 @@ use windows::Win32::System::Time::{
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_NetHood,
-    FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos, KF_FLAG_DONT_VERIFY,
+    FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Programs, FOLDERID_Videos, KF_FLAG_DONT_VERIFY,
     SEE_MASK_FLAG_HINST_IS_SITE, SEE_MASK_FLAG_LOG_USAGE, SEE_MASK_INVOKEIDLIST, SEE_MASK_NOASYNC,
     SHARD_PATHW, SHARD_PIDL, SHAddToRecentDocs, SHELLEXECUTEINFOW, SHGetKnownFolderPath,
     ShellExecuteExW,
@@ -46,17 +52,23 @@ pub(crate) use arke_platform::windows::{
     file_in_use, fixed_drive_roots, is_network_path, listed_drives, lower_io_priority,
     mouse_hover_time, move_cursor_to, network_drive_roots, os_str_to_wide, os_string_from_wide,
     raw_command_line, read_reg_dword, read_reg_string, reg_subkeys, run_elevated, set_dark_frame,
-    shutting_down, snap_to_default_button, supports_mica, system_accent, system_display_locale,
-    text_locale, too_old_for_windows, ui_locale, user_locale_name, webdav_transport,
-    wheel_lines_per_notch, windows_front_to_back, windows_version,
+    shortcut_naming, shutting_down, snap_to_default_button, supports_mica, system_accent,
+    system_display_locale, system_text_size, text_locale, too_old_for_windows, ui_locale,
+    user_locale_name, webdav_transport, wheel_lines_per_notch, windows_front_to_back,
+    windows_version,
 };
+/// Whether [`run_elevated`] failed because the approval prompt was answered with "No" or closed.
+pub(crate) fn elevation_declined(err: &arke_platform::windows::ElevateError) -> bool {
+    err.declined()
+}
 pub(crate) use arke_platform::windows::{
-    app_id, bitlocker, cloud, devnotify, disk_seeks, dragimage, e_hook, eject, elevation,
-    external_pipe, fast_copy, fast_recycle, fileops, folder_visit, hotkey, http, icons, jumplist,
-    long_path, menu, menu_parts, net, open_together, open_with, openinfolder, optical, overlays,
-    packaged, pdf, picker, process, program_drop, quick_access, recycle, redirection_guard,
-    registry, shell_drop, shell_new, shell_notify, takeover, taskbar_progress, text, to_explorer,
-    tray, viewsite, virtual_desktop, virtual_drop,
+    app_id, bitlocker, cloud, devnotify, disk_seeks, dragimage, drive_look, e_hook, eject,
+    elevation, external_pipe, fast_copy, fast_recycle, fileops, folder_visit, fonts, hotkey, http,
+    icon_overlays, icons, jumplist, long_path, menu, menu_parts, net, open_together, open_with,
+    openinfolder, optical, packaged, pdf, photo_viewer, picker, process, program_drop,
+    quick_access, recycle, redirection_guard, registry, run_command, shell_drop, shell_new,
+    shell_notify, takeover, taskbar_progress, text, to_explorer, tray, viewsite, virtual_desktop,
+    virtual_drop,
 };
 #[cfg(test)]
 pub(crate) use arke_platform::windows::{long_tempdir, set_file_times};
@@ -83,8 +95,6 @@ const DRIVE_CDROM: u32 = 5;
 #[derive(Default)]
 pub(crate) struct WinShell;
 
-/// OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS: the content is in the cloud.
-const NOT_ON_DEVICE: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
 /// The attribute bits SetFileAttributes accepts; the rest (folder, reparse point, ...) are not
 /// ours to set.
 const SETTABLE: u32 = 0x1 | 0x2 | 0x4 | 0x20 | 0x100 | 0x1000 | 0x2000;
@@ -111,6 +121,19 @@ fn compressed_size(path: &Path) -> Option<u64> {
         return None;
     }
     Some((u64::from(high) << 32) | u64::from(low))
+}
+
+/// Windows' id for `folder`.
+const fn known_folder_id(folder: KnownFolder) -> &'static GUID {
+    match folder {
+        KnownFolder::Profile => &FOLDERID_Profile,
+        KnownFolder::Desktop => &FOLDERID_Desktop,
+        KnownFolder::Downloads => &FOLDERID_Downloads,
+        KnownFolder::Documents => &FOLDERID_Documents,
+        KnownFolder::Pictures => &FOLDERID_Pictures,
+        KnownFolder::Music => &FOLDERID_Music,
+        KnownFolder::Videos => &FOLDERID_Videos,
+    }
 }
 
 fn known_folder(id: &GUID) -> Option<PathBuf> {
@@ -459,12 +482,16 @@ pub(crate) fn drop_for_shell(
 /// The virtual files of the drop being handled, read from its source now; `None` when the drop
 /// carries no data to read (nothing to do). UI thread, while the drop is handled.
 pub(crate) fn take_virtual_drop() -> Option<Result<virtual_drop::VirtualDrop, ShellError>> {
+    take_dropped_data().map(|data| virtual_drop::VirtualDrop::take(&data).map_err(ShellError::from))
+}
+
+/// The data object of the drop being handled, once, when the drop has one to read.
+fn take_dropped_data() -> Option<windows::Win32::System::Com::IDataObject> {
     #[cfg(test)]
     if let Some(data) = INJECTED_DROP.with(|d| d.borrow_mut().take()) {
-        return Some(virtual_drop::VirtualDrop::take(&data).map_err(ShellError::from));
+        return Some(data);
     }
     gpui_windows::take_dropped_data_object()
-        .map(|data| virtual_drop::VirtualDrop::take(&data).map_err(ShellError::from))
 }
 
 #[cfg(test)]
@@ -584,6 +611,14 @@ pub(crate) fn cancel_source_calls(
     progress: &std::sync::Arc<crate::shell::OpProgress>,
 ) -> virtual_drop::CancelsCalls {
     virtual_drop::CancelsCalls::on(progress)
+}
+
+/// Marks the start of Windows' drag loop for a drag out, which every drag out goes through. A
+/// finger holds the drag as the mouse button does: the window system says where it is
+/// (`gpui_windows::touch_contact`), and the drag loop asks that too (#1621).
+pub(crate) fn modal_drag() -> gpui_windows::ModalDragGuard {
+    fileops::follow_finger_with(gpui_windows::touch_contact);
+    gpui_windows::begin_modal_drag()
 }
 
 /// Asks the program that put files on the clipboard for them, until the result drops
@@ -757,13 +792,23 @@ pub(crate) fn release_minimized_surface(window: WindowRef) -> bool {
     gpui_windows::release_minimized_surface(window.raw())
 }
 
-/// Re-reads the Windows settings the widgets follow: "Animation effects" and "Always show
-/// scrollbars". Tests keep the scrollbars' default (dynamic).
+/// Re-reads the Windows settings the widgets follow: "Animation effects", "Always show
+/// scrollbars" and the text size. Tests keep the defaults of the last two (dynamic, 100%), and
+/// Windows 11's font.
 pub(crate) fn refresh_ui_settings() {
     crate::motion::set_system_setting(animations_enabled());
     if !cfg!(test) {
         crate::scrollbar::set_system_setting(always_show_scrollbars());
+        crate::theme::set_system_text_size(system_text_size());
+        crate::theme::set_system_fonts(windows10_ui_font(), None);
     }
+}
+
+/// The UI font on Windows 10, which has no Segoe UI Variable (Windows 11 brought it): Segoe UI,
+/// which text fell back to anyway, but named, so the weight chosen in Settings is drawn and the
+/// weights offered are its own. A fallback font is drawn at its regular weight (#1408).
+fn windows10_ui_font() -> Option<&'static str> {
+    (!supports_mica()).then_some("Segoe UI")
 }
 
 /// [`refresh_ui_settings`], and the animation setting applied to GPUI, so every `with_animation`
@@ -967,14 +1012,16 @@ fn fault_of(space: windows::core::Result<Option<(u64, u64)>>) -> Option<crate::s
 /// that spins up slowly just shows no free space instead of holding up the list (#647).
 const OPTICAL_SPACE_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 
-/// Free and total bytes of the disc in an optical drive; `None` for an empty drive, a disc that
-/// answers nothing, or a drive that takes longer than [`OPTICAL_SPACE_WAIT`] (the query then
-/// finishes by itself on its thread). Never shows the "insert a disk" prompt.
-fn optical_space(root: &[u16]) -> Option<(u64, u64)> {
+/// Free and total bytes of the disc in an optical drive, and its name (#2317); `None` for an empty
+/// drive, a disc that answers nothing, or a drive that takes longer than [`OPTICAL_SPACE_WAIT`]
+/// (the query then finishes by itself on its thread). Never shows the "insert a disk" prompt.
+fn optical_disc(root: &[u16]) -> Option<((u64, u64), Option<String>)> {
     let root = root.to_vec();
     let (tx, rx) = std::sync::mpsc::channel();
     crate::platform::spawn_thread("optical-space", move || {
-        let _ = tx.send(media_space(&root));
+        // Named only once it answered, so an empty drive is asked for nothing more.
+        let disc = media_space(&root).map(|space| (space, volume_label(&root)));
+        let _ = tx.send(disc);
     });
     rx.recv_timeout(OPTICAL_SPACE_WAIT).ok().flatten()
 }
@@ -1154,25 +1201,17 @@ impl Shell for WinShell {
             "load_places must not run on the UI thread"
         );
         let mut places = Vec::new();
-        let folders: [(&GUID, &str, KnownFolder); 7] = [
-            (&FOLDERID_Profile, "place.profile", KnownFolder::Profile),
-            (&FOLDERID_Desktop, "place.desktop", KnownFolder::Desktop),
-            (
-                &FOLDERID_Downloads,
-                "place.downloads",
-                KnownFolder::Downloads,
-            ),
-            (
-                &FOLDERID_Documents,
-                "place.documents",
-                KnownFolder::Documents,
-            ),
-            (&FOLDERID_Pictures, "place.pictures", KnownFolder::Pictures),
-            (&FOLDERID_Music, "place.music", KnownFolder::Music),
-            (&FOLDERID_Videos, "place.videos", KnownFolder::Videos),
+        let folders: [(&str, KnownFolder); 7] = [
+            ("place.profile", KnownFolder::Profile),
+            ("place.desktop", KnownFolder::Desktop),
+            ("place.downloads", KnownFolder::Downloads),
+            ("place.documents", KnownFolder::Documents),
+            ("place.pictures", KnownFolder::Pictures),
+            ("place.music", KnownFolder::Music),
+            ("place.videos", KnownFolder::Videos),
         ];
-        for (id, label, known) in folders {
-            if let Some(path) = known_folder(id) {
+        for (label, known) in folders {
+            if let Some(path) = known_folder(known_folder_id(known)) {
                 let label = if known == KnownFolder::Profile {
                     profile_label(&path)
                 } else {
@@ -1252,9 +1291,14 @@ impl Shell for WinShell {
             } else {
                 None
             };
+            let (disc_space, disc_label) = match space_read(drive_type) {
+                SpaceRead::Optical => optical_disc(&root_w),
+                SpaceRead::Direct | SpaceRead::Skip => None,
+            }
+            .map_or((None, None), |(space, label)| (Some(space), label));
             // Labels for fixed drives, and for removable ones that just answered with their media
-            // (an empty slot was left out above, so reading it asks for nothing, #315); network
-            // or optical drives can block or ask for media.
+            // (an empty slot was left out above, so reading it asks for nothing, #315); a disc's
+            // came with its space. Network drives can block.
             let (label, remote) = match drive_type {
                 DRIVE_REMOVABLE if floppy => (t!("drive.floppy").into_owned(), false),
                 DRIVE_FIXED => (
@@ -1275,12 +1319,15 @@ impl Shell for WinShell {
                     volume_label(&root_w).unwrap_or_else(|| t!("drive.removable").into_owned()),
                     false,
                 ),
-                DRIVE_CDROM => (t!("drive.cdrom").into_owned(), false),
+                DRIVE_CDROM => (
+                    disc_label.unwrap_or_else(|| t!("drive.cdrom").into_owned()),
+                    false,
+                ),
                 _ => (t!("drive.other").into_owned(), false),
             };
             let space = match space_read(drive_type) {
                 SpaceRead::Direct => disk_space(&root_w),
-                SpaceRead::Optical => optical_space(&root_w),
+                SpaceRead::Optical => disc_space,
                 SpaceRead::Skip => None,
             }
             .or(removable_space);
@@ -1335,8 +1382,9 @@ impl Shell for WinShell {
             .filter(|_| item.is_none())
             .map(|p| wide(p.as_os_str()));
         // The folder view it is opened from, so Photos and the like can step through the folder
-        // in this order (`platform/src/windows/viewsite.rs`). Packaged apps only: handed a folder view, Windows
-        // Photo Viewer stays on "Loading..." (#412).
+        // in this order (`platform/src/windows/viewsite.rs`). Packaged apps only: handed a folder
+        // view, Windows Photo Viewer stays on "Loading..." (#412); it gets the folder's pictures
+        // instead (`photo_viewer.rs`).
         // How long each step took, for the log line below: an open slow in one folder only
         // (#1059) shows which step it waited in.
         let started = std::time::Instant::now();
@@ -1349,7 +1397,7 @@ impl Shell for WinShell {
                 handler = Some((progid, wanted));
                 wanted
             })
-            .and_then(|sort| crate::platform::windows::viewsite::site(path, &sort));
+            .and_then(|sort| crate::platform::windows::viewsite::site(path, sort.keys()));
         let prepared = started.elapsed();
         let class = item
             .is_none()
@@ -1394,9 +1442,22 @@ impl Shell for WinShell {
                 .map_or_else(HINSTANCE::default, |s| HINSTANCE(s.as_raw())),
             ..Default::default()
         };
-        // SAFETY: the string pointers in info live until the end of the function, and so does
-        // the site, which the shell only borrows for the call.
-        let result = unsafe { ShellExecuteExW(&raw mut info) };
+        let in_order = sort
+            .zip(handler.as_ref().and_then(|(progid, _)| progid.as_deref()))
+            .filter(|_| item.is_none() && class.is_none())
+            .is_some_and(|(sort, progid)| {
+                photo_viewer::open_in_order(path, progid, sort.keys()).unwrap_or_else(|e| {
+                    log::info!("{} opens without its folder: {e}", path.display());
+                    false
+                })
+            });
+        let result = if in_order {
+            Ok(())
+        } else {
+            // SAFETY: the string pointers in info live until the end of the function, and so does
+            // the site, which the shell only borrows for the call.
+            unsafe { ShellExecuteExW(&raw mut info) }
+        };
         let executed = started.elapsed();
         drop(site);
         if result.is_ok() && records_as_recent(path) {
@@ -1637,6 +1698,14 @@ impl Shell for WinShell {
                 .any(|p| arke_core::site::off_disk(p) || is_network_path(p))
     }
 
+    fn refuses_new(&self, folder: &Path, files: bool, folders: bool) -> Option<std::io::Error> {
+        debug_assert!(
+            !arke_core::fs::is_ui_thread(),
+            "refuses_new must not run on the UI thread"
+        );
+        arke_platform::windows::folder_access::refuses_new(folder, files, folders)
+    }
+
     fn file_op_elevated(
         &self,
         op: &crate::shell::SettledOp,
@@ -1690,7 +1759,7 @@ impl Shell for WinShell {
         image: Option<&crate::shell::DragImage>,
         after_lost_press: bool,
     ) -> Result<crate::shell::DragOutEnd, ShellError> {
-        let _modal = gpui_windows::begin_modal_drag();
+        let _modal = modal_drag();
         fileops::drag_out(paths, offers, image, after_lost_press)
             .map(|outcome| match outcome {
                 Some(fileops::DragOutcome::Returned) => crate::shell::DragOutEnd::Returned,
@@ -1713,7 +1782,7 @@ impl Shell for WinShell {
         image: Option<&crate::shell::DragImage>,
         after_lost_press: bool,
     ) -> Result<crate::shell::DragOutEnd, ShellError> {
-        let _modal = gpui_windows::begin_modal_drag();
+        let _modal = modal_drag();
         fileops::drag_out_recycled(ids, image, after_lost_press)
             .map(|outcome| match outcome {
                 Some(fileops::DragOutcome::Returned) => crate::shell::DragOutEnd::Returned,
@@ -1781,10 +1850,15 @@ impl Shell for WinShell {
         crate::platform::windows::recycle::watch_dirs()
     }
 
+    fn recycle_bin_holds_any(&self) -> bool {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        crate::platform::windows::recycle::holds_any()
+    }
+
     fn recycle_bin(
         &self,
         found: &mut dyn FnMut(Vec<crate::shell::RecycledItem>) -> bool,
-    ) -> Result<(), ShellError> {
+    ) -> Result<usize, ShellError> {
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::platform::windows::recycle::list_each(found).map_err(ShellError::from)
     }
@@ -1878,6 +1952,10 @@ impl Shell for WinShell {
         fileops::clipboard_has_files()
     }
 
+    fn clipboard_has_paths(&self) -> bool {
+        fileops::clipboard_has_paths()
+    }
+
     fn clipboard_has_data(&self) -> bool {
         fileops::clipboard_has_data()
     }
@@ -1914,6 +1992,26 @@ impl Shell for WinShell {
     fn type_icon(&self, ext: &str, px: u32) -> Option<arke_core::thumbs::Thumbnail> {
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::platform::windows::dragimage::registered_type_icon(ext, px)
+    }
+
+    fn system_icon(
+        &self,
+        of: &crate::shell::SystemIcon,
+        px: u32,
+    ) -> Option<arke_core::thumbs::Thumbnail> {
+        use arke_platform::windows::system_icons as icons;
+
+        use crate::shell::SystemIcon;
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        match of {
+            SystemIcon::Folder => icons::folder(px),
+            SystemIcon::Known(folder) => icons::known_folder(known_folder_id(*folder), px),
+            SystemIcon::Type(ext) => icons::of_type(ext, px),
+            // Asked about a drive that isn't connected, the shell may look for its server; Arke's
+            // own icon has the cross for it (#1972).
+            SystemIcon::Drive(root) if net::is_unconnected(root) => None,
+            SystemIcon::Drive(root) => icons::drive(root, px),
+        }
     }
 
     fn app_icon(&self, ext: &str, px: u32) -> Option<arke_core::thumbs::Thumbnail> {
@@ -2026,6 +2124,16 @@ impl Shell for WinShell {
 
     fn release_shell_menu(&self, session: u64) {
         crate::shell_host::release(session);
+    }
+
+    fn network_shared(&self, folder: &Path) -> Option<bool> {
+        use arke_platform::windows::network_share;
+        let here = !arke_core::fs::is_network_path(folder) && network_share::can_share();
+        here.then(|| network_share::is_shared(folder))
+    }
+
+    fn share_on_network(&self, folder: &Path, owner: Option<WindowRef>) -> Result<(), ShellError> {
+        arke_platform::windows::network_share::share_folder(folder, owner).map_err(ShellError::from)
     }
 
     fn fill_shell_submenu(
@@ -2294,12 +2402,32 @@ impl Shell for WinShell {
             .map_err(|e| ShellError::Host(e.to_string()))
     }
 
+    fn drive_look(&self, root: &Path) -> crate::drive_looks::DriveLook {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        drive_look::look(root)
+    }
+
+    fn drive_icon(&self, root: &Path, read_drive: bool) -> Option<(PathBuf, i32)> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        drive_look::own_icon(root, read_drive)
+    }
+
+    fn font_weights(&self, family: &str, locale: &str) -> Vec<(u16, String)> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        fonts::weights(family, locale)
+    }
+
     fn is_drive_locked(&self, root: &Path) -> bool {
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "is_drive_locked must not run on the UI thread"
         );
         bitlocker::is_locked(root)
+    }
+
+    fn is_drive_unconnected(&self, root: &Path) -> bool {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        net::is_unconnected(root)
     }
 
     fn drive_fault(&self, root: &Path) -> Option<crate::shell::DriveFault> {
@@ -2320,6 +2448,24 @@ impl Shell for WinShell {
             None => Err(ShellError::HostGone),
             Some(Err(reason)) => Err(ShellError::Host(reason)),
             Some(Ok(())) => Ok(()),
+        }
+    }
+
+    fn run_disc_default(&self, root: &Path) -> Result<bool, ShellError> {
+        debug_assert!(
+            !arke_core::fs::is_ui_thread(),
+            "run_disc_default must not run on the UI thread"
+        );
+        // Only a disc that names a program has a default other than opening it; any other is
+        // opened without reading its menu.
+        if !root.join("autorun.inf").is_file() {
+            return Ok(false);
+        }
+        // Read in the menu host, which the drive's menu code is kept in.
+        match crate::shell_host::run_drive_default(root) {
+            None => Err(ShellError::HostGone),
+            Some(Err(reason)) => Err(ShellError::Host(reason)),
+            Some(Ok(ran)) => Ok(ran),
         }
     }
 
@@ -2436,13 +2582,18 @@ impl Shell for WinShell {
             .collect()
     }
 
-    fn open_with_type_app(&self, path: &Path, id: &str) -> Result<bool, ShellError> {
+    fn open_with_type_app(
+        &self,
+        path: &Path,
+        id: &str,
+        sort: Option<arke_core::SortSpec>,
+    ) -> Result<bool, ShellError> {
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "open_with_type_app must not run on the UI thread"
         );
         note_archive_opened(path);
-        crate::shell_host::open_with_invoke(path, id)
+        crate::shell_host::open_with_invoke(path, id, sort)
     }
 
     fn set_default_app(&self, path: &Path, owner: Option<WindowRef>) -> Result<(), ShellError> {
@@ -2477,24 +2628,9 @@ impl Shell for WinShell {
             !arke_core::fs::is_ui_thread(),
             "open_terminal must not run on the UI thread"
         );
-        // wt.exe is an app execution alias; `;` is its command separator and must be escaped.
-        let escaped = dir.to_string_lossy().replace(';', "\\;");
-        let wt = std::process::Command::new("wt.exe")
-            .arg("-d")
-            .arg(&escaped)
-            .spawn();
-        let Err(err) = wt else {
+        let Err(err) = start_terminal(&terminal_folder(dir), None) else {
             return Ok(());
         };
-        // The alias can be off in Settings with the app still there (#1094).
-        let args = terminal_folder(dir);
-        if TERMINAL_APPS
-            .iter()
-            .any(|app| packaged::activate(app, &args).is_ok())
-        {
-            log::info!("wt.exe didn't start ({err}); opened Windows Terminal by its app ID");
-            return Ok(());
-        }
         let console = |program: &str| {
             std::process::Command::new(program)
                 .arg("-NoExit")
@@ -2516,20 +2652,20 @@ impl Shell for WinShell {
         // Start PowerShell and cmd through Windows Terminal: launched by a signed host, they avoid
         // antivirus rules that block unknown programs from starting a shell. Else run directly.
         if let Some(wt_args) = through_terminal(program, args, dir)
-            && shell_execute("wt.exe", &wt_args, dir).is_ok()
+            && start_terminal(&wt_args, Some(dir)).is_ok()
         {
             return Ok(());
         }
         // Windows Terminal ignores the launch directory; pass it with -d.
-        let args = if program.eq_ignore_ascii_case("wt") || program.eq_ignore_ascii_case("wt.exe") {
-            if args.is_empty() {
-                "-d .".to_string()
-            } else {
-                args.to_string()
-            }
+        let terminal = program.eq_ignore_ascii_case("wt") || program.eq_ignore_ascii_case("wt.exe");
+        let args = if terminal && args.is_empty() {
+            terminal_folder(dir)
         } else {
             args.to_string()
         };
+        if terminal && start_terminal(&args, Some(dir)).is_ok() {
+            return Ok(());
+        }
         shell_execute(program, &args, dir)
     }
 
@@ -2543,6 +2679,15 @@ impl Shell for WinShell {
         // such as `*"list"` exactly as written, which normal argument quoting would rewrite.
         std::process::Command::new(program).raw_arg(args).spawn()?;
         Ok(())
+    }
+
+    fn run_command(
+        &self,
+        program: &Path,
+        args: &std::ffi::OsStr,
+        dir: &Path,
+    ) -> Result<(), ShellError> {
+        run_command::run(program, args, dir).map_err(ShellError::from)
     }
 
     fn run_with_files(&self, program: &Path, files: &[PathBuf]) -> Result<(), ShellError> {
@@ -2581,6 +2726,59 @@ impl Shell for WinShell {
         read_shortcut_record(path)
     }
 
+    fn program_version(&self, path: &Path) -> Option<crate::shell::ProgramVersion> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        arke_platform::windows::program_version::read(path)
+    }
+
+    fn kept_tags(&self, path: &Path) -> Vec<crate::shell::Mark> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        arke_platform::windows::tag_mark::read(path)
+    }
+
+    fn keep_tags(&self, path: &Path, now: &[crate::shell::Mark], ours: &dyn Fn(&str) -> bool) {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        if let Err(err) = arke_platform::windows::tag_mark::write(path, now, ours) {
+            log::debug!("tags aren't kept with the item itself: {err}");
+        }
+    }
+
+    fn file_id(&self, path: &Path) -> Option<crate::shell::FileId> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        arke_platform::windows::tag_mark::file_id(path)
+    }
+
+    fn locate(&self, id: crate::shell::FileId, last: &Path) -> crate::shell::Whereabouts {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        arke_platform::windows::tag_mark::locate(id, last)
+    }
+
+    fn mark_sources(&self) -> Vec<crate::shell::MarkSource> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        overlay_host::sources()
+    }
+
+    fn marks_from(
+        &self,
+        source: usize,
+        dir: &Path,
+        items: &[(std::sync::Arc<str>, u32)],
+        px: u32,
+    ) -> crate::shell::MarksAnswer {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        let items: Vec<(PathBuf, u32)> = items
+            .iter()
+            .map(|(name, attributes)| (dir.join(&**name), *attributes))
+            .collect();
+        overlay_host::marks(source, &items, px)
+    }
+
+    fn follow_marks(&self, dir: &Path, heard: Box<dyn Fn() + Send>) -> Option<Box<dyn Send>> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        let following = arke_platform::windows::overlays::follow(dir, heard)?;
+        Some(Box::new(following))
+    }
+
     fn file_details(&self, path: &Path) -> crate::shell::FileDetails {
         use std::os::windows::fs::MetadataExt;
         debug_assert!(!arke_core::fs::is_ui_thread());
@@ -2589,7 +2787,7 @@ impl Shell for WinShell {
         };
         let size_on_disk = if meta.is_dir() {
             None
-        } else if meta.file_attributes() & NOT_ON_DEVICE != 0 {
+        } else if arke_core::entry::is_online_only(meta.file_attributes()) {
             Some(0)
         } else {
             compressed_size(path)
@@ -2712,9 +2910,6 @@ impl Shell for WinShell {
         sources: &[PathBuf],
         dest: &Path,
     ) -> Result<Vec<PathBuf>, ShellError> {
-        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
-        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
-        use windows::core::Interface;
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "create_shortcuts on the UI thread"
@@ -2724,25 +2919,10 @@ impl Shell for WinShell {
         // The shortcuts made, told to Explorer windows and the desktop when this returns, also
         // after a failure part way.
         let mut told = shell_notify::Pending::default();
+        let naming = shortcut_naming();
         for source in sources {
-            let path = crate::shell::shortcut_path(source, dest, Path::exists);
-            let target = wide(source.as_os_str());
-            let link_path = wide(path.as_os_str());
-            // SAFETY: COM is initialized on this thread. ShellLink is a built-in Windows component.
-            let link: IShellLinkW =
-                unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }?;
-            // SAFETY: a plain call on a valid link; target is NUL-terminated and outlives it.
-            unsafe { link.SetPath(PCWSTR(target.as_ptr())) }?;
-            if let Some(dir) = source.parent() {
-                let dir = wide(dir.as_os_str());
-                // Ignored: the working directory is a convenience; the shortcut opens its target
-                // without one, as the user asked.
-                // SAFETY: as above, with dir.
-                let _ = unsafe { link.SetWorkingDirectory(PCWSTR(dir.as_ptr())) };
-            }
-            let file: IPersistFile = link.cast()?;
-            // SAFETY: a plain call on a valid object; link_path is NUL-terminated and outlives it.
-            unsafe { file.Save(PCWSTR(link_path.as_ptr()), true) }?;
+            let path = crate::shell::shortcut_path(source, dest, &naming, Path::exists);
+            save_shortcut(source, &path)?;
             told.push(shell_notify::Change::Created {
                 path: path.clone(),
                 is_dir: false,
@@ -2750,6 +2930,15 @@ impl Shell for WinShell {
             made.push(path);
         }
         Ok(made)
+    }
+
+    fn add_to_start(&self, sources: &[PathBuf]) -> Result<Vec<PathBuf>, ShellError> {
+        debug_assert!(
+            !arke_core::fs::is_ui_thread(),
+            "add_to_start on the UI thread"
+        );
+        let programs = known_folder(&FOLDERID_Programs).ok_or(ShellError::Unsupported)?;
+        add_to_apps(sources, &programs)
     }
 
     fn set_cloud_pin(&self, paths: &[PathBuf], pin: CloudPin) -> Result<(), ShellError> {
@@ -3575,7 +3764,7 @@ mod tests {
     fn a_missing_optical_drive_does_not_hold_the_list_up() {
         // A drive that doesn't exist answers "not ready" or "not found" at once.
         let started = std::time::Instant::now();
-        assert_eq!(optical_space(&wide(r"Q:\")), None);
+        assert_eq!(optical_disc(&wide(r"Q:\")), None);
         assert!(started.elapsed() < OPTICAL_SPACE_WAIT + Duration::from_millis(500));
     }
 
@@ -3640,6 +3829,41 @@ mod tests {
         );
         assert!(first[0].exists() && second[0].exists());
         assert_eq!(shell.shortcut_target(&first[0]), Some((target, false)));
+    }
+
+    /// Real shortcuts, in a temp folder in the Start menu's place: named like the item, once
+    /// each, a shortcut as it is, and another item of the same name beside it.
+    #[test]
+    fn an_app_is_added_once() {
+        let tmp_dir = crate::platform::windows::long_tempdir("arke-start-");
+        let dir = tmp_dir.path();
+        let programs = dir.join("Programs");
+        let other = dir.join("other");
+        std::fs::create_dir_all(&programs).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let (tool, twin) = (dir.join("工具.v2.exe"), other.join("工具.v2.exe"));
+        std::fs::write(&tool, "x").unwrap();
+        std::fs::write(&twin, "x").unwrap();
+        let add = |source: &Path| add_to_apps(&[source.to_path_buf()], &programs).unwrap();
+        let made = add(&tool);
+        assert_eq!(made, [programs.join("工具.v2.lnk")]);
+        assert_eq!(read_shortcut(&made[0]), Some((tool.clone(), false)));
+        assert!(add(&tool).is_empty(), "it is there already");
+        assert_eq!(add(&twin), [programs.join("工具.v2 (2).lnk")]);
+        assert!(add(&twin).is_empty(), "so is this one");
+        assert!(add(&made[0]).is_empty(), "one from the list itself");
+        assert_eq!(add(&other), [programs.join("other.lnk")]);
+        let link = WinShell
+            .create_shortcuts(&[tool], &other)
+            .unwrap()
+            .remove(0);
+        let copied = add(&link);
+        assert_eq!(copied[0].file_name(), link.file_name());
+        assert_eq!(
+            std::fs::read(&copied[0]).unwrap(),
+            std::fs::read(&link).unwrap()
+        );
+        assert!(add(&link).is_empty());
     }
 
     #[test]
@@ -3886,7 +4110,7 @@ fn shell_execute(program: &str, args: &str, dir: &Path) -> Result<(), ShellError
 }
 
 /// For PowerShell or cmd, builds Windows Terminal arguments (`-d "dir" powershell ...`); `None`
-/// otherwise. Windows Terminal splits commands on `;`, so it's escaped in the dir and args.
+/// otherwise. A `;` in the dir and args is one of theirs ([`arke_platform::terminal`]).
 fn through_terminal(program: &str, args: &str, dir: &Path) -> Option<String> {
     let lower = program.to_ascii_lowercase();
     let name = lower.strip_suffix(".exe").unwrap_or(&lower);
@@ -3896,9 +4120,40 @@ fn through_terminal(program: &str, args: &str, dir: &Path) -> Option<String> {
     let mut out = format!("{} {name}", terminal_folder(dir));
     if !args.is_empty() {
         out.push(' ');
-        out.push_str(&args.replace(';', "\\;"));
+        out.push_str(&arke_platform::terminal::escaped(args));
     }
     Some(out)
+}
+
+/// Starts Windows Terminal with `args`, in `dir` if given: by its execution alias
+/// ([`arke_platform::terminal::alias`]), else as `PATH` has `wt.exe`, else by its app ID, as the
+/// alias can be off in Settings with the app still there (#1094). The error when none did.
+fn start_terminal(args: &str, dir: Option<&Path>) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt as _;
+    let start = |program: &Path| {
+        let mut command = std::process::Command::new(program);
+        if let Some(dir) = dir {
+            command.current_dir(dir);
+        }
+        command.raw_arg(args).spawn()
+    };
+    let by_name = Path::new("wt.exe");
+    if let Some(alias) = arke_platform::terminal::alias(by_name)
+        && start(&alias).is_ok()
+    {
+        return Ok(());
+    }
+    let Err(err) = start(by_name) else {
+        return Ok(());
+    };
+    if TERMINAL_APPS
+        .iter()
+        .any(|app| packaged::activate(app, args).is_ok())
+    {
+        log::info!("wt.exe didn't start ({err}); opened Windows Terminal by its app ID");
+        return Ok(());
+    }
+    Err(err)
 }
 
 /// Windows Terminal and its Preview, by app ID.
@@ -3910,7 +4165,7 @@ const TERMINAL_APPS: [&str; 2] = [
 /// Windows Terminal's argument to start in `dir` (`-d "dir"`). A trailing backslash (`C:\`) is
 /// doubled: alone it would escape the closing quote.
 fn terminal_folder(dir: &Path) -> String {
-    let dir = dir.to_string_lossy().replace(';', "\\;");
+    let dir = arke_platform::terminal::escaped(&dir.to_string_lossy());
     let end = if dir.ends_with('\\') { "\\" } else { "" };
     format!("-d \"{dir}{end}\"")
 }
@@ -4320,6 +4575,72 @@ fn shortcut_server(link: &windows::Win32::UI::Shell::IShellLinkW) -> Option<Path
         .then_some(path)
 }
 
+/// Writes a shortcut to `source` at `path`, over one that is there. COM must be initialized on this
+/// thread.
+fn save_shortcut(source: &Path, path: &Path) -> windows::core::Result<()> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    let target = wide(source.as_os_str());
+    let link_path = wide(path.as_os_str());
+    // SAFETY: COM is initialized on this thread. ShellLink is a built-in Windows component.
+    let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }?;
+    // SAFETY: a plain call on a valid link; target is NUL-terminated and outlives it.
+    unsafe { link.SetPath(PCWSTR(target.as_ptr())) }?;
+    if let Some(dir) = source.parent() {
+        let dir = wide(dir.as_os_str());
+        // Ignored: the working directory is a convenience; the shortcut opens its target
+        // without one, as the user asked.
+        // SAFETY: as above, with dir.
+        let _ = unsafe { link.SetWorkingDirectory(PCWSTR(dir.as_ptr())) };
+    }
+    let file: IPersistFile = link.cast()?;
+    // SAFETY: a plain call on a valid object; link_path is NUL-terminated and outlives it.
+    unsafe { file.Save(PCWSTR(link_path.as_ptr()), true) }
+}
+
+/// [`Shell::add_to_start`] into `programs`, the folder the Start menu lists. A shortcut goes in as
+/// it is, with its arguments and icon.
+fn add_to_apps(sources: &[PathBuf], programs: &Path) -> Result<Vec<PathBuf>, ShellError> {
+    let _com = crate::platform::windows::fileops::Com::init()?;
+    let mut made = Vec::new();
+    let mut told = shell_notify::Pending::default();
+    for source in sources {
+        // Listed there already, maybe in a program's own folder.
+        if source.starts_with(programs) {
+            continue;
+        }
+        let is_link = is_lnk(source);
+        let same = |there: &Path| {
+            if is_link {
+                matches!((std::fs::read(source), std::fs::read(there)), (Ok(a), Ok(b)) if a == b)
+            } else {
+                read_shortcut(there).is_some_and(|(target, _)| target == *source)
+            }
+        };
+        let is_dir = source.is_dir();
+        let path = crate::shell::shortcut_path_named(
+            source,
+            programs,
+            |name| crate::shell::app_name(name, is_dir),
+            |path| path.exists() && !same(path),
+        );
+        if path.exists() {
+            continue;
+        }
+        if is_link {
+            std::fs::copy(source, &path)?;
+        } else {
+            save_shortcut(source, &path)?;
+        }
+        told.push(shell_notify::Change::Created {
+            path: path.clone(),
+            is_dir: false,
+        });
+        made.push(path);
+    }
+    Ok(made)
+}
+
 /// What the shortcut at `path` points to, and whether that is a folder. Reads the `.lnk` only.
 pub(crate) fn read_shortcut(path: &Path) -> Option<(PathBuf, bool)> {
     read_shortcut_record(path).map(|(target, folder)| (target, folder.unwrap_or(false)))
@@ -4563,7 +4884,7 @@ fn read_network_shortcuts(
             },
         });
     }
-    found.sort_by_key(|p| p.label.to_lowercase());
+    found.sort_by_cached_key(|p| arke_core::sort::NameKey::new(&p.label));
     found
 }
 

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Moving an item of a list that is reordered by dragging with the keyboard instead (#836), as
 //! Windows 11's Quick Settings and Start pins do: Shift+Alt with an arrow moves it where the arrow
 //! alone would take the keyboard (one place, or a row up or down in a grid), with Home or End to

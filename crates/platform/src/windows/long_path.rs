@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Paths past `MAX_PATH` (#645).
 //!
 //! The file system takes any path as a `\\?\` path ([`arke_core::path::verbatim`]), but the shell

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Several files opened by one call (#747): the Shell's default verb on all of them at once, as
 //! File Explorer does for Enter on a selection. A player then gets the files as one playlist in
 //! one window, and a program registered as single-instance gets them in the one it has, instead

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Recording changes: the folder watches, and stat'ing changed paths (from a watch or the
 //! journal) into the delta.
 
@@ -367,7 +371,8 @@ impl Shared {
                 pending.extend(change);
             }
             // Too many at once (e.g. replaying a long absence): a rebuild is faster. As many as
-            // would make a merge due twice over, so a larger index takes more.
+            // would make a merge due twice over, so a larger index takes more; no number is while
+            // a rebuild runs or soon after it, so what it leaves to catch up on is recorded.
             let too_many = (pending.len() > limit).then_some(pending.len());
             if too_many.is_some() {
                 pending.clear();
@@ -474,8 +479,11 @@ impl Shared {
                 if descends_into(&entry) {
                     dirs.push(path.clone());
                 }
-                if walk && !self.record_tree(&path, &mut dirs, &mut listed, &mut changes) {
-                    self.request_build(Rebuild::LargeMoveIn(self.burst_limit()));
+                if walk
+                    && let Err(limit) =
+                        self.record_tree(&path, &mut dirs, &mut listed, &mut changes)
+                {
+                    self.request_build(Rebuild::LargeMoveIn(limit));
                 }
             }
             self.record_changes(&changes, &mut told);
@@ -579,7 +587,7 @@ impl Shared {
             })
             .collect();
         // In this order everywhere: the delta's lock, the changes kept by path, the log's.
-        let mut current = self.delta.write();
+        let mut current = self.delta_mut();
         let replay = self.replay.lock();
         // Kept by path while the next index is made (its ids are others), and before any.
         let mut delta = current
@@ -688,7 +696,7 @@ impl Shared {
     fn record_part(&self, part: &[Change], fill: bool, told: &mut Vec<Told>) -> Vec<Change> {
         let mut no_folder = Vec::new();
         // In this order everywhere: the delta's lock, the changes kept by path, the log's.
-        let mut current = self.delta.write();
+        let mut current = self.delta_mut();
         let mut replay = self.replay.lock();
         let Some(delta) = current.as_mut().map(Arc::make_mut) else {
             // No index yet (a first build): only kept for the one it makes.
@@ -764,7 +772,7 @@ impl Shared {
         if self.building.load(Ordering::Acquire) || self.merging.load(Ordering::Acquire) {
             return;
         }
-        let mut current = self.delta.write();
+        let mut current = self.delta_mut();
         let Some(delta) = current.as_mut() else {
             return;
         };
@@ -778,15 +786,15 @@ impl Shared {
     }
 
     /// Moved-in (or renamed) folder: its contents go into `changes` too (the index has the old
-    /// paths), the folders inside into `dirs` and what each folder holds into `listed`. Returns
-    /// `false` if there are more than [`Self::burst_limit`] (left to a rebuild).
+    /// paths), the folders inside into `dirs` and what each folder holds into `listed`. `Err`
+    /// with [`Self::burst_limit`] if there are more than that (left to a rebuild).
     fn record_tree(
         &self,
         dir: &Path,
         dirs: &mut Vec<PathBuf>,
         listed: &mut HashMap<PathBuf, HashSet<String>>,
         changes: &mut Vec<Change>,
-    ) -> bool {
+    ) -> Result<(), usize> {
         let mut stack = vec![dir.to_path_buf()];
         let mut count = 0usize;
         let limit = self.burst_limit();
@@ -801,11 +809,11 @@ impl Shared {
             for entry in &entries {
                 names.insert(entry.name.to_lowercase());
                 if self.stopped.load(Ordering::Relaxed) {
-                    return true;
+                    return Ok(());
                 }
                 count += 1;
                 if count > limit {
-                    return false;
+                    return Err(limit);
                 }
                 let path = dir.join(&*entry.name);
                 // Gone into as a build would ([`BuildRules::skips_folder`]).
@@ -826,7 +834,7 @@ impl Shared {
                 changes.push((path, Some(Seen::of(entry))));
             }
         }
-        true
+        Ok(())
     }
 
     /// Whether `dir` may be listed again now. If not, it is handed back in as a change when it is
@@ -976,7 +984,7 @@ impl Shared {
         }
         // Taken out with what was below them, noted for the log and kept by path for an index
         // being made; not if the delta was made again meanwhile (its ids are others).
-        let mut current = self.delta.write();
+        let mut current = self.delta_mut();
         let Some(delta) = current
             .as_mut()
             .filter(|d| d.version().0 == epoch)

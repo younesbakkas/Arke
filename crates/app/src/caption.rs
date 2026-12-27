@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Caption buttons that reach the screen edges when the window is maximized.
 //!
 //! A maximized window's top and right edges are the screen's, and Windows gives the pixels above

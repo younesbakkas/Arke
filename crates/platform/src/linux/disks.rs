@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Disks as the user sees them: which mounts are the machine's own (fixed) disks and which are
 //! on the network, whether a disk spins (`/sys/dev/block`), and what a volume is called.
 //!

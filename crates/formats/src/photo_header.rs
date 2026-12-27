@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! A picture's shape and the day it was taken, from its first bytes (#289): what the photo wall
 //! lays its pictures out with before any of them is decoded.
 //!

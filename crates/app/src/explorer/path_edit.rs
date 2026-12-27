@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Typing in the path bar: starting and ending the edit, going to what was typed (or running it
 //! as a command in the folder), and which text box has the keyboard.
 
@@ -158,11 +162,24 @@ impl Explorer {
         if self.path_bar.on_home() && text.trim().is_empty() {
             return;
         }
-        // Only Windows opens SMB shares itself: say so, instead of trying a path that can't be
+        // A shell that can't reach SMB shares says so, instead of trying a path that can't be
         // there (#1791).
         if arke_core::net::is_smb_address(&text) && !self.services.shell.connects_smb() {
             self.error = Some(t!("net.smb_unsupported").into_owned());
             cx.notify();
+            return;
+        }
+        // Where shares are folders the system mounts (Linux), the address opens in its share's
+        // folder, or asks to sign in, which mounts it (#2214).
+        if arke_core::net::is_smb_address(&text) && self.services.shell.mounts_smb() {
+            if let Some(folder) = self.services.shell.smb_folder(&text) {
+                self.navigate(folder, arke_core::NavKind::New, cx);
+            } else if let Some(share) = arke_core::net::smb_unc(&text) {
+                cx.emit(super::ExplorerEvent::NetLogin(PathBuf::from(share)));
+            } else {
+                self.error = Some(t!("net.need_folder").into_owned());
+                cx.notify();
+            }
             return;
         }
         if let Some(page) = self.typed_web_page(&text, cx) {

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The saved index files: loading the newer usable one, installing an index, and saving to the
 //! file not mapped.
 
@@ -115,22 +119,32 @@ impl Shared {
         index.index_children();
         let index = Arc::new(index);
         let mut delta = Delta::new(Arc::clone(&index));
-        {
+        let again = |delta: &mut Delta, changes: Vec<(PathBuf, Option<Seen>)>| {
+            for (path, seen) in &changes {
+                delta.record_filling(path, seen.as_ref());
+            }
+            changes.len()
+        };
+        // Nearly all of them before the delta's lock is taken (a long build leaves many):
+        // searches go on in the old index meanwhile. What comes after them is still kept.
+        let mut recorded = again(&mut delta, carried);
+        let so_far = self.replay.lock().as_mut().map(std::mem::take);
+        recorded += again(&mut delta, so_far.unwrap_or_default());
+        let replaced = {
             // Held while the index is swapped: the thread recording changes waits, then records
             // into the new delta.
-            let mut current = self.delta.write();
-            let replay = self.replay.lock().take().unwrap_or_default();
-            let again = carried.len() + replay.len();
-            for (path, seen) in carried.into_iter().chain(replay) {
-                delta.record_filling(&path, seen.as_ref());
-            }
-            if again > 0 {
-                log::debug!("global search: {again} changes recorded again into the new index");
-            }
-            *self.index.write() = Some(Arc::clone(&index));
+            let mut current = self.delta_mut();
+            let rest = self.replay.lock().take().unwrap_or_default();
+            recorded += again(&mut delta, rest);
+            let old_index = self.index.write().replace(Arc::clone(&index));
             // The log's records were the old delta's: it is written anew for this one.
             self.unsaved.lock().start_over();
-            *current = Some(Arc::new(delta));
+            (current.replace(Arc::new(delta)), old_index)
+        };
+        // Let go outside the locks: nothing waits while the old index is unmapped.
+        drop(replaced);
+        if recorded > 0 {
+            log::debug!("global search: {recorded} changes recorded again into the new index");
         }
         (self.on_change)();
     }

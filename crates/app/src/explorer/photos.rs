@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The photo wall (#289): a view for folders of pictures, beside Details, Icons and Columns.
 //!
 //! - Masonry (`photos/layout.rs`): the pictures fill the columns from left to right, each at its own

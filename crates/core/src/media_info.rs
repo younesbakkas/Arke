@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What the system knows about a video or audio file (#574): its picture size, length, bitrate
 //! and frame rate, as File Explorer's Details show them. Read by the platform (Windows: the
 //! property system, in the thumbnail host process) and shown in the preview's details.
@@ -82,9 +86,10 @@ pub fn format_duration(ms: u64) -> String {
     }
 }
 
-/// A bitrate in kilobits per second, as File Explorer shows it (`128 kbps`, `4,500 kbps`).
+/// A bitrate in whole kilobits per second, cut rather than rounded as File Explorer does
+/// (`128 kbps`, `4,500 kbps`).
 pub fn format_bitrate(bits_per_second: u32) -> String {
-    let kbps = (u64::from(bits_per_second) + 500) / 1000;
+    let kbps = bits_per_second / 1000;
     format!("{} kbps", crate::format::format_count(kbps as usize))
 }
 

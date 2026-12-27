@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Menus in windows of their own.
 //!
 //! A menu level, each submenu, and the dropdown lists that are menus are each a borderless popup
@@ -16,6 +20,8 @@
 //!   that level, never past the levels further out; if neither side fits it covers its parent,
 //!   as in Windows ([`place_beside`]);
 //! - under a control (a dropdown): below it, or above when it doesn't fit ([`place_below`]).
+//! - over a control at the bottom of a window: above it, or below when it doesn't fit
+//!   ([`place_above`]).
 //!
 //! The owner keeps the menu state; a popup's content is drawn from it on every frame, so rows
 //! filled in later show up in the popup, which then fits itself to them. A popup closes itself
@@ -236,14 +242,34 @@ pub(crate) fn place_below(
     ScreenRect::new(x, y, width, height)
 }
 
+/// A list over `control`, `gap` above it; below when it doesn't fit above but does below, else as
+/// near as `work` leaves room. Left edges line up.
+pub(crate) fn place_above(
+    control: ScreenRect,
+    size: (i32, i32),
+    work: ScreenRect,
+    gap: i32,
+) -> ScreenRect {
+    let (width, height) = size;
+    let above = control.top - gap - height;
+    let below = control.bottom + gap;
+    let y = if above >= work.top || below + height > work.bottom {
+        above.max(work.top)
+    } else {
+        below
+    };
+    let x = control.left.min(work.right - width).max(work.left);
+    ScreenRect::new(x, y, width, height)
+}
+
 /// Whether a panel placed at `panel` for `anchor` opened upward. At a point: when more of it is
 /// above the point than below, which is the case for a menu flipped up to fit ([`place_at`]) and
-/// for one too tall to fit either way that ends up mostly above the point. Under a control: when
+/// for one too tall to fit either way that ends up mostly above the point. By a control: when
 /// it went above it ([`place_below`]). A submenu never does: it is lined up with its row.
 fn opens_up(anchor: &Anchor, panel: ScreenRect) -> bool {
     match anchor {
         Anchor::At(_, y) => i64::from(panel.top) + i64::from(panel.bottom) < 2 * i64::from(*y),
-        Anchor::Below { control, .. } => panel.bottom <= control.top,
+        Anchor::Below { control, .. } | Anchor::Above { control } => panel.bottom <= control.top,
         Anchor::Beside { .. } => false,
     }
 }
@@ -270,6 +296,11 @@ pub enum Anchor {
         control: ScreenRect,
         /// Line up the right edges instead of the left ones.
         align_right: bool,
+    },
+    /// Over a control at the bottom of its window, in physical screen pixels; left edges line up.
+    Above {
+        /// The control, in physical screen pixels.
+        control: ScreenRect,
     },
 }
 
@@ -442,9 +473,19 @@ impl PopupState {
         self.placed.get()
     }
 
-    /// Tests: where the panel as last drawn is on the screen (physical pixels): its window's place
-    /// plus its place in the window.
-    #[cfg(any(test, feature = "test-support"))]
+    /// Where the panel as last drawn has its top left corner in `window`, which may be far outside
+    /// it, in the logical pixels of that window.
+    pub fn corner_in(&self, window: &Window) -> Option<Point<Pixels>> {
+        let at = self.drawn_on_screen()?;
+        Some(window_point(
+            content_origin(window),
+            (at.left as f32, at.top as f32),
+            window.scale_factor(),
+        ))
+    }
+
+    /// Where the panel as last drawn is on the screen (physical pixels): its window's place plus
+    /// its place in the window.
     pub(crate) fn drawn_on_screen(&self) -> Option<ScreenRect> {
         let (frame, panel) = (self.frame.get()?, self.panel.get()?);
         let scale = self.monitor.get().scale;
@@ -476,6 +517,10 @@ impl PopupState {
                 align_right,
             } => (
                 place_below(*control, size, work, *align_right, phys(DROP_GAP, scale)),
+                false,
+            ),
+            Anchor::Above { control } => (
+                place_above(*control, size, work, phys(DROP_GAP, scale)),
                 false,
             ),
             Anchor::Beside { parent, row, pad } => {
@@ -672,7 +717,7 @@ fn monitor_for(
     owner_scale: f32,
 ) -> Option<Monitor> {
     Some(match (wayland_display, anchor) {
-        (Some(display), Anchor::At(..) | Anchor::Below { .. }) => {
+        (Some(display), Anchor::At(..) | Anchor::Below { .. } | Anchor::Above { .. }) => {
             let whole = ScreenRect::new(
                 0,
                 0,
@@ -702,6 +747,11 @@ fn monitor_for(
             };
             monitor_at(&monitors(), x, i32::midpoint(control.top, control.bottom))
         }
+        (_, Anchor::Above { control }) => monitor_at(
+            &monitors(),
+            control.left,
+            i32::midpoint(control.top, control.bottom),
+        ),
         (_, Anchor::Beside { parent, .. }) => parent.upgrade()?.monitor.get(),
     })
 }
@@ -725,7 +775,7 @@ pub fn open(
     // Under Wayland a submenu's popup is a child of its parent level's.
     let wayland_parent = match (wayland_display, &anchor) {
         (Some(_), Anchor::Beside { parent, .. }) => Some(parent.upgrade()?.window.get()?),
-        (Some(_), Anchor::At(..) | Anchor::Below { .. }) => Some(owner),
+        (Some(_), Anchor::At(..) | Anchor::Below { .. } | Anchor::Above { .. }) => Some(owner),
         (None, _) => None,
     };
     #[cfg(target_os = "linux")]
@@ -1305,7 +1355,9 @@ pub fn open_popups(cx: &App) -> Vec<gpui::WindowHandle<PopupView>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Monitor, ScreenRect, monitor_at, place_at, place_below, place_beside};
+    use super::{
+        Monitor, ScreenRect, monitor_at, place_above, place_at, place_below, place_beside,
+    };
 
     const WORK: ScreenRect = ScreenRect::new(0, 0, 1920, 1040);
 
@@ -1361,6 +1413,25 @@ mod tests {
             },
             above
         ));
+    }
+
+    /// A list over a control at the bottom of a window hangs above it, and goes below only where
+    /// that is the side with room.
+    #[test]
+    fn a_list_over_a_control_opens_up() {
+        let control = ScreenRect::new(300, 600, 120, 32);
+        let over = place_above(control, (200, 300), WORK, 4);
+        assert_eq!(over, ScreenRect::new(300, 296, 200, 300));
+        assert!(super::opens_up(&super::Anchor::Above { control }, over));
+        // At the top of the screen: under it.
+        let high = ScreenRect::new(300, 100, 120, 32);
+        assert_eq!(
+            place_above(high, (200, 300), WORK, 4),
+            ScreenRect::new(300, 136, 200, 300)
+        );
+        // Near the right edge: kept on the screen.
+        let right = ScreenRect::new(1880, 600, 32, 32);
+        assert_eq!(place_above(right, (200, 300), WORK, 4).right, WORK.right);
     }
 
     #[test]

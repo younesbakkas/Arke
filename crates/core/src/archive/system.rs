@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Formats read by Windows' own libarchive: RAR and the xz / bzip2 / zstd tars.
 //!
 //! Two ways in, best first:

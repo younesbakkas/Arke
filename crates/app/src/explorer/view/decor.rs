@@ -1,26 +1,37 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! How an item looks, the same whatever view draws it.
 //!
 //! [`Explorer::decoration`] works one [`Decoration`] out from the item, the display settings and
 //! what the view looked up for the items on screen ([`Marks`], once a frame): the name as shown
 //! and the words a search found in it, the icon, the shortcut arrow and the default app's badge,
-//! the cloud state, whether the item is dimmed as hidden or faded as cut, and the tooltip of a
-//! name cut off. A view places these parts and decides none of them, so a mark can't be in one
-//! view and missing in another.
+//! the cloud state, what version control says of it and what other programs mark it with, its
+//! tags (drawn by `tag_marks.rs`), whether the item is dimmed as hidden or faded as cut or for the
+//! tags lit, and the tooltip of a name cut off. A view places
+//! these parts and decides none of them, so a mark can't be in one view and missing in another.
 //!
 //! One is made for every item drawn, in every frame: it only puts together what is known, and
 //! reads and asks nothing.
 
+use std::borrow::Cow;
+use std::cell::Cell;
 use std::ops::Range;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use arke_core::Entry;
 use arke_core::entry::CloudStatus;
+use arke_core::filetype::FileKind;
 use arke_core::index_query::{Clock, Query};
 use arke_core::name_words::NameWords;
+use arke_core::tags::Tag;
+use arke_core::vcs::VcsStatus;
 use gpui::{
-    AnyElement, App, Context, Div, Pixels, RenderImage, SharedString, Stateful, div, prelude::*,
-    svg,
+    AnyElement, App, Context, Div, ObjectFit, Pixels, RenderImage, SharedString, Stateful, div,
+    img, prelude::*, svg,
 };
 use rust_i18n::t;
 
@@ -28,14 +39,17 @@ use super::super::Explorer;
 use super::super::cloud::States;
 use super::super::details::{link_arrow, with_link_badge};
 use super::super::ops::CutMarks;
+use super::super::program_marks::ProgramMark;
+use super::super::tagging::ItemTags;
+use super::super::version_marks::Statuses;
 use super::cells::{
-    StatusBadge, entry_icon, file_icon, folder_with_pictures, known_folder_icon, known_glyph,
-    lists_shares, own_visual, status_badge_icon, status_cell, with_app_badge,
+    StatusBadge, entry_icon, file_icon, folder_with_pictures, kind_icon, known_folder_icon,
+    known_glyph, lists_shares, own_visual, status_badge_icon, status_cell, with_app_badge,
 };
 use super::name_text::NameText;
 use crate::assets::Icon;
 use crate::media::{ItemPicture, MediaKey};
-use crate::shell::KnownFolder;
+use crate::shell::{KnownFolder, SystemIcon};
 use crate::theme;
 
 /// How much shows of an item cut and not pasted yet, and of a hidden picture, like Explorer's.
@@ -60,15 +74,17 @@ pub(in crate::explorer) struct Marks {
     pub(in crate::explorer) known: Vec<Option<KnownFolder>>,
     /// Which of them are cut and not pasted yet.
     pub(in crate::explorer) cut: Vec<bool>,
-    /// Which names the view cuts off. Only measured where the columns have a width of their own
-    /// (the column view and the List view): Details' Name column is the user's to widen, and a
-    /// tile shows two lines of the name.
-    pub(in crate::explorer) cut_off: Vec<bool>,
     pub(in crate::explorer) cloud: CloudMarks,
+    /// What Git or Subversion says of the items of the folder shown (`version_marks.rs`).
+    pub(in crate::explorer) versions: Statuses,
+    /// What other programs mark them with (`program_marks.rs`); empty when none does.
+    pub(in crate::explorer) programs: Vec<Vec<ProgramMark>>,
     /// Which of them need a password to be taken out of their archive (empty outside of one).
     pub(in crate::explorer) locked: Vec<bool>,
     /// The words searched for, to mark in their names; `None` without a search.
     pub(in crate::explorer) words: Option<NameWords>,
+    /// What they show of tags ([`Explorer::tag_marks`]); empty when none does.
+    pub(in crate::explorer) tags: Vec<ItemTags>,
 }
 
 /// Where the items' cloud states come from.
@@ -142,10 +158,14 @@ pub(in crate::explorer) struct Decoration {
     app: Option<Arc<RenderImage>>,
     overlay: Option<StatusBadge>,
     cloud: Option<CloudStatus>,
+    version: Option<VcsStatus>,
+    programs: Vec<ProgramMark>,
     locked: bool,
     hidden: bool,
     cut: bool,
-    tip: Option<SharedString>,
+    tags: ItemTags,
+    /// Told whether the name was drawn whole ([`NameText::telling`]).
+    whole: Option<Rc<Cell<bool>>>,
 }
 
 impl Explorer {
@@ -172,16 +192,42 @@ impl Explorer {
             apps,
             overlays,
             targets: self.link_targets(here, entries, items.clone(), cx),
+            tags: here.map_or_default(|here| {
+                let drawn = items.clone().filter_map(|ix| entries.get(ix));
+                self.tag_marks(here, drawn, cx)
+            }),
             known: self.known_folders(here, entries, items, cx),
+            programs: self.program_marks_of(names),
             cut: self.cut_flags(names, cx),
-            cut_off: Vec::new(),
             cloud: CloudMarks::Listed(
                 here.is_some_and(|p| self.in_cloud(p)),
                 self.cloud.snapshot(),
             ),
+            versions: self.version_marks.snapshot(),
             locked: self.locked_flags(names),
             words: self.searched_words(),
         }
+    }
+
+    /// How many states `entry` of the folder shown has after its name
+    /// ([`Decoration::state_badges`]), `in_cloud` when the folder is in a sync root.
+    pub(super) fn states_of(&self, entry: &Entry, in_cloud: bool) -> usize {
+        let clouded = entry.cloud_status(in_cloud, None).is_some() || self.is_locked(&entry.name);
+        usize::from(clouded)
+            + usize::from(self.version_marks.of(&entry.name).is_some())
+            + self
+                .program_marks
+                .count(&entry.name, self.version_marks.marks(&entry.name))
+    }
+
+    /// What [`Self::states_of`] an item comes from, besides the listing: another number once an
+    /// item may have more of them, or fewer.
+    pub(super) const fn states_stamp(&self) -> (u64, u64, u64) {
+        (
+            self.version_marks.revision(),
+            self.program_marks.revision(),
+            self.facts_revision(),
+        )
     }
 
     /// The words typed in the search box, as they are looked for in names: in the folder's own
@@ -212,7 +258,13 @@ impl Explorer {
             known: self.known_folders(Some(root), hits, 0..hits.len(), cx),
             cut: self.hits_cut(root, hits, cx),
             cloud: CloudMarks::Found(here && self.in_cloud(root), self.cloud.snapshot()),
+            versions: if here {
+                self.version_marks.snapshot()
+            } else {
+                Statuses::default()
+            },
             words: self.searched_words(),
+            tags: self.tag_marks(root, hits.iter(), cx),
             // The icons are too small for an app's badge, as in the other rows.
             ..Marks::default()
         }
@@ -297,7 +349,7 @@ impl Explorer {
                 .flatten()
                 .map_or(ItemIcon::Type, ItemIcon::Target),
         };
-        let cut_off = marks.cut_off.get(k).copied().unwrap_or(false);
+        let tags = marks.tags.get(k).cloned().unwrap_or_default();
         let name = self.shown_name_of(entry);
         let found = marks
             .words
@@ -314,10 +366,13 @@ impl Explorer {
             app: marks.apps.get(k).cloned().flatten(),
             overlay: marks.overlays.get(k).cloned().flatten(),
             cloud: marks.cloud.of(entry),
+            version: marks.versions.get(&entry.name).copied(),
+            programs: marks.programs.get(k).cloned().unwrap_or_default(),
             locked: marks.locked.get(k).copied().unwrap_or(false),
             hidden: entry.dimmed(),
             cut: marks.cut.get(k).copied().unwrap_or(false),
-            tip: cut_off.then(|| whole_name(entry)),
+            whole: None,
+            tags,
         }
     }
 }
@@ -337,28 +392,41 @@ fn found_in(words: &NameWords, entry: &Entry, shown: &str) -> Vec<Range<usize>> 
         .collect()
 }
 
-/// The name a cut-off one's tooltip tells: the file's, extension included.
-fn whole_name(entry: &Entry) -> SharedString {
-    SharedString::from(&*entry.name)
-}
-
 impl Decoration {
     #[cfg(test)]
     fn drew(&self, mark: impl Into<String>) {
         drawn::mark(&self.item, mark);
     }
 
-    /// With a tooltip if `cut_off` says the view cuts off the name shown, for a view that measures
-    /// it here rather than in [`Marks::cut_off`].
-    pub(in crate::explorer) fn tipped(
-        mut self,
-        entry: &Entry,
-        cut_off: impl FnOnce(&str) -> bool,
-    ) -> Self {
-        if cut_off(&self.name) {
-            self.tip = Some(whole_name(entry));
-        }
+    /// Told `whole` once the name was drawn whole, for the tip on the item (`hover_info.rs`).
+    pub(in crate::explorer) fn telling(mut self, whole: Rc<Cell<bool>>) -> Self {
+        self.whole = Some(whole);
         self
+    }
+
+    /// Its own tags, which the bookmarks tell by color alone.
+    pub(in crate::explorer) fn own_tags(&self) -> &[Tag] {
+        &self.tags.tags
+    }
+
+    /// What it shows of tags.
+    pub(super) fn tags(&self) -> &ItemTags {
+        #[cfg(test)]
+        {
+            if let Some(words) = self.tags.words() {
+                self.drew(words);
+            }
+            if let Some(holds) = &self.tags.holds {
+                self.drew(format!("holds {}", holds.count));
+            }
+        }
+        &self.tags
+    }
+
+    /// What a screen reader reads of its tags, and of those it is lit for.
+    pub(in crate::explorer) fn spoken_tags(&self) -> Vec<String> {
+        let holds = self.tags.holds.as_ref().map(|holds| holds.text(true));
+        self.tags.words().into_iter().chain(holds).collect()
     }
 
     /// The name as shown: a folder's localized one (#370), without the extension while they are
@@ -385,20 +453,11 @@ impl Decoration {
             let words: Vec<&str> = self.found.iter().map(|at| &self.name[at.clone()]).collect();
             self.drew(format!("found: {}", words.join("|")));
         }
-        NameText::new(self.name(), self.found.clone(), wash)
+        NameText::new(self.name(), self.found.clone(), wash).telling(self.whole.clone())
     }
 
-    /// The whole name, for the tooltip of one the view cuts off.
-    pub(in crate::explorer) fn tip(&self) -> Option<SharedString> {
-        #[cfg(test)]
-        if self.tip.is_some() {
-            self.drew("tooltip");
-        }
-        self.tip.clone()
-    }
-
-    /// `el`, the item's row or tile, in a hidden item's color if it is one, and translucent while
-    /// it is cut.
+    /// `el`, the item's row or tile, in a hidden item's color if it is one, translucent while it
+    /// is cut, and faded while tags it doesn't have are lit.
     pub(in crate::explorer) fn dress<E: Styled>(&self, el: E) -> E {
         #[cfg(test)]
         {
@@ -408,13 +467,21 @@ impl Decoration {
             if self.cut {
                 self.drew("cut");
             }
+            if self.tags.shows.is_some() {
+                self.drew("faded for tags");
+            }
         }
         let el = el.text_color(if self.hidden {
             theme::text_subtle()
         } else {
             theme::text()
         });
-        if self.cut { el.opacity(FADED) } else { el }
+        let cut = self.cut.then_some(FADED);
+        match (cut, self.tags.shows) {
+            (None, None) => el,
+            (Some(shows), None) | (None, Some(shows)) => el.opacity(shows),
+            (Some(cut), Some(shows)) => el.opacity(cut.min(shows)),
+        }
     }
 
     /// `picture`, which fills the item's tile on the photo wall, faded for a hidden item: the name
@@ -447,6 +514,11 @@ impl Decoration {
     /// Whether it shows the icon in the file itself ([`ItemIcon::OwnIcon`]).
     pub(super) const fn shows_own_icon(&self) -> bool {
         matches!(self.icon, ItemIcon::OwnIcon(_))
+    }
+
+    /// Whether the file's own icon is one Windows has only small, not to be stretched.
+    pub(super) fn has_small_icon(&self) -> bool {
+        matches!(&self.icon, ItemIcon::OwnIcon(image) if crate::media::is_small_art(image))
     }
 
     /// The item's own picture, if that is what it shows ([`ItemIcon::Own`]).
@@ -520,10 +592,10 @@ impl Decoration {
     /// The cloud state after the name, like Explorer: a cloud for online-only; inside sync roots a
     /// check for local files, a filled one for "Always keep on this device", arrows while syncing
     /// and a warning for files that aren't synced. In an archive, which is in no cloud, a lock for
-    /// what needs the password. Hover names the state.
-    pub(super) fn state_badge(&self, ix: usize) -> Option<Stateful<Div>> {
+    /// what needs the password.
+    fn cloud_badge(&self) -> Option<Badge> {
         use CloudStatus as S;
-        let (icon, color, tip) = if self.locked {
+        Some(if self.locked {
             #[cfg(test)]
             self.drew("locked");
             (Icon::Lock, theme::text_subtle(), t!("archive.locked"))
@@ -538,36 +610,79 @@ impl Decoration {
                 S::Syncing => (Icon::CloudSyncing, theme::syncing(), t!("cloud.syncing")),
                 S::NotSynced => (Icon::CloudError, theme::danger(), t!("cloud.not_synced")),
             }
-        };
-        Some(
-            div()
-                .id(("state-badge", ix))
-                .flex_none()
-                .tooltip(crate::workspace::tooltip(tip.into_owned()))
-                .child(
-                    svg()
-                        .path(icon.path())
-                        .size(theme::icon())
-                        .text_color(color),
-                ),
-        )
+        })
     }
 
-    /// [`Self::state_badge`] for a tile, where a picture may lie under it: on a small round
-    /// surface of its own, as the play mark is, so it reads on any photo.
-    pub(super) fn state_on_tile(&self, ix: usize) -> Option<Stateful<Div>> {
-        Some(
-            self.state_badge(ix)?
+    /// What Git or Subversion says of the item: that it is as it was committed, was changed, is
+    /// new, or has a conflict to solve. An ignored one has no mark, nor has one that can't be told.
+    /// The check has no frame, so those that stand out are the work there is.
+    fn version_badge(&self) -> Option<Badge> {
+        use VcsStatus as V;
+        let status = self.version?;
+        #[cfg(test)]
+        self.drew(format!("version: {status:?}"));
+        let (icon, color) = match status {
+            V::Unchanged => (Icon::Check, theme::synced()),
+            V::Untracked => (Icon::VersionUntracked, theme::text_muted()),
+            V::Added => (Icon::VersionAdded, theme::synced()),
+            V::Modified => (Icon::VersionModified, theme::diff_changed()),
+            V::Conflicted => (Icon::VersionConflict, theme::danger()),
+        };
+        Some((icon, color, version_words(status)))
+    }
+
+    /// The item's states after its name: with version control, in the cloud, then what other
+    /// programs mark it with. Hover names each; of a program's, whose it is, as only the picture
+    /// is known.
+    pub(super) fn state_badges(&self, ix: usize) -> impl Iterator<Item = Stateful<Div>> + use<> {
+        let own = [self.version_badge(), self.cloud_badge()]
+            .into_iter()
+            .flatten()
+            .map(|(icon, color, tip)| {
+                let picture = svg()
+                    .path(icon.path())
+                    .size(theme::icon())
+                    .text_color(color);
+                (
+                    SharedString::from(tip.into_owned()),
+                    picture.into_any_element(),
+                )
+            });
+        let programs = self.programs.iter().map(|mark| {
+            #[cfg(test)]
+            self.drew(format!("marked by {}", mark.program));
+            let picture = img(Arc::clone(&mark.picture))
+                .size(theme::icon())
+                .object_fit(ObjectFit::Contain);
+            (mark.program.clone(), picture.into_any_element())
+        });
+        let badges: Vec<(SharedString, AnyElement)> = own.chain(programs).collect();
+        badges
+            .into_iter()
+            .enumerate()
+            .map(move |(nth, (tip, picture))| {
+                div()
+                    .id((SharedString::from(format!("state-badge-{nth}")), ix))
+                    .flex_none()
+                    .tooltip(crate::workspace::tooltip(tip))
+                    .child(picture)
+            })
+    }
+
+    /// [`Self::state_badges`] for a tile, where a picture may lie under them: each on a small
+    /// round surface of its own, as the play mark is, so it reads on any photo.
+    pub(super) fn states_on_tile(&self, ix: usize) -> impl Iterator<Item = Stateful<Div>> + use<> {
+        self.state_badges(ix).map(|badge| {
+            badge
                 .size(theme::s_20())
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(theme::R_FULL)
                 .bg(theme::overlay())
-                .shadow(theme::elev_tooltip()),
-        )
+                .shadow(theme::elev_tooltip())
+        })
     }
-
     /// The Status column's cell: the shell's status badge and the source it reports on, empty
     /// when the item has none.
     pub(in crate::explorer) fn status_cell(&self, width: Pixels) -> AnyElement {
@@ -594,7 +709,7 @@ impl Decoration {
     }
 
     /// [`Self::status_badge`] on a tile's corner, on a small round surface of its own, as
-    /// [`Self::state_on_tile`].
+    /// [`Self::states_on_tile`].
     pub(in crate::explorer) fn status_on_tile(&self, ix: usize) -> Option<Stateful<Div>> {
         Some(
             self.status_badge(ix)?
@@ -618,17 +733,34 @@ impl Decoration {
     }
 }
 
+/// A state's icon, its color, and its name.
+type Badge = (Icon, gpui::Rgba, Cow<'static, str>);
+
+/// What `status` is called.
+pub(super) fn version_words(status: VcsStatus) -> Cow<'static, str> {
+    match status {
+        VcsStatus::Unchanged => t!("version.unchanged"),
+        VcsStatus::Untracked => t!("version.untracked"),
+        VcsStatus::Added => t!("version.added"),
+        VcsStatus::Modified => t!("version.modified"),
+        VcsStatus::Conflicted => t!("version.conflicted"),
+    }
+}
+
 /// A known folder's icon (#915); the plain folder's for one without an icon of its own.
 fn known_visual(entry: &Entry, kind: KnownFolder, icon: Pixels) -> AnyElement {
-    known_folder_icon(kind, icon).map_or_else(
-        || entry_icon(entry, icon),
-        |known| {
-            let name = Arc::clone(&entry.name);
-            known
-                .debug_selector(move || format!("known-icon:{name}:{kind:?}"))
-                .into_any_element()
-        },
-    )
+    let name = Arc::clone(&entry.name);
+    let own = move || {
+        known_folder_icon(kind, icon).map_or_else(
+            || kind_icon(FileKind::Folder, icon),
+            |known| {
+                known
+                    .debug_selector(move || format!("known-icon:{name}:{kind:?}"))
+                    .into_any_element()
+            },
+        )
+    };
+    crate::system_look::icon(|| SystemIcon::Known(kind), icon, own)
 }
 
 /// Tests: the marks the views drew of each item, noted where each is drawn, so a view that leaves

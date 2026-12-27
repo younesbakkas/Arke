@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! A rename from the box onto a name something else has, answered as File Explorer answers it
 //! (#2150):
 //!
@@ -174,7 +178,7 @@ impl Explorer {
             path: taken.path,
             new_name: taken.name,
         };
-        self.show_op_failure(op.verb(), &taken.error, Some(&op), None, cx);
+        self.show_op_failure(op.verb(), &taken.error, Some(&op), None, None, cx);
         cx.notify();
     }
 
@@ -232,20 +236,22 @@ impl Explorer {
             ..
         } = taken;
         let (Instead::Rename(name) | Instead::Merge(name)) = &instead;
-        let row = arke_core::tree::join(arke_core::tree::parent(&again.name), name);
-        // Selected from now on, as the name typed in the box was.
-        self.selection.select_name(Arc::clone(&row));
-        self.scroll_to_cursor = Some(ScrollStrategy::Nearest);
-        let follow = OpFollowUp {
+        let mut follow = OpFollowUp {
             dest: Some(folder),
-            select: vec![Arc::clone(&row)],
             select_if_still: true,
-            rename_again: Some(Box::new(RenameAgain {
-                selected: vec![row],
-                ..again
-            })),
             ..OpFollowUp::default()
         };
+        let mut again = again;
+        // A search hit and an item of a level's column follow the rename by themselves.
+        if !again.in_search && again.level.is_none() {
+            let row = arke_core::tree::join(arke_core::tree::parent(&again.name), name);
+            // Selected from now on, as the name typed in the box was.
+            self.selection.select_name(Arc::clone(&row));
+            self.scroll_to_cursor = Some(ScrollStrategy::Nearest);
+            follow.select = vec![Arc::clone(&row)];
+            again.selected = vec![row];
+        }
+        follow.rename_again = Some(Box::new(again));
         match instead {
             Instead::Rename(free) => self.send_rename(path, free, follow, cx),
             Instead::Merge(name) => {
@@ -281,17 +287,17 @@ impl Explorer {
         let subject = Some((item_name(&path), 1));
         let (job, progress) = self.track_op("op.move", subject, true, cx);
         spawn_thread("merge-folder", move || {
-            let (op, result, undo, lossy) = match merge_op(&*env.fs, &path, &into) {
+            let (op, result, undo, reruns) = match merge_op(&*env.fs, &path, &into) {
                 Ok(op) => {
-                    let (result, undo, _, _, lossy) = env.run(&op, &progress);
-                    (Some(op), result, undo, lossy)
+                    let (result, undo, _, _, reruns) = env.run(&op, &progress);
+                    (Some(op), result, undo, reruns)
                 }
                 Err(error) => (None, Err(error), None, None),
             };
             let mut follow = OpFollowUp {
                 undo,
                 job,
-                lossy,
+                reruns,
                 ..follow
             };
             // The rename again, when the name was free after all or something other than a folder

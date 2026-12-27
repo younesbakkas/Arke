@@ -12,6 +12,7 @@ exact matches only. Filters can also be typed and combined:
 | `ext:` or `*.` | `ext:pdf;docx`, `*.png` | File extension |
 | `size:` | `size:>10mb`, `size:1mb..10mb`, `size:large` | File size (`empty`, `tiny`, `small`, `medium`, `large`, `huge`, `gigantic` as in Everything) |
 | `dm:` | `dm:today`, `dm:7d`, `dm:2026-11`, `dm:>2026-01-01` | Date modified: a keyword, the last N hours/days/weeks, or a date range |
+| `tag:` | `tag:work`, `tag:work,later`, `tag:"to do"` | Has any of these tags; `tag:work tag:later` has both |
 | `file:` / `folder:` | `folder: photos` | Only files or only folders |
 | `folder\name` | `docs\report` | Name inside a folder whose name matches `docs` |
 | `content:` | `content:"due date"` | Text inside files, including PDF and Office documents (this folder and subfolders) |

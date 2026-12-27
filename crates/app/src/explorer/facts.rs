@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What an archive says of the items in the folder shown, beyond what any listing has (#515): the
 //! packed size and the ratio (the columns a zip has, as in File Explorer), what needs the password
 //! (the lock after the name) and how much is in a subfolder (the Size column, without a walk).
@@ -206,8 +210,17 @@ impl Explorer {
         if self.facts.dir.is_none() {
             return Vec::new();
         }
-        let locked = |name: &Arc<str>| self.facts.of(name).is_some_and(|facts| facts.encrypted);
-        names.iter().map(locked).collect()
+        names.iter().map(|name| self.is_locked(name)).collect()
+    }
+
+    /// Whether the row `name` needs a password to be taken out of its archive.
+    pub(super) fn is_locked(&self, name: &str) -> bool {
+        self.facts.dir.is_some() && self.facts.of(name).is_some_and(|facts| facts.encrypted)
+    }
+
+    /// Counts the changes of what archives say.
+    pub(super) const fn facts_revision(&self) -> u64 {
+        self.facts.revision
     }
 
     /// The "Compressed size" column's text. A folder has one where it has a size.

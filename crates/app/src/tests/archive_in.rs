@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Tests: what changes a zip (#515, #1490), with real archives in a real folder under %TEMP% as in
 //! `archive_out.rs`. The system is a [`FakeShell`]: what it is told to delete tells when the
 //! originals of a move go.

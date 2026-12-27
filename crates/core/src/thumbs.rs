@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Image thumbnails, decoded with the `image` crate on a background thread. Windows
 //! thumbnail providers are not used since they are third-party shell extensions.
 //! Local disks only; the caller decides.
@@ -80,6 +84,48 @@ impl Thumbnail {
         self.width > 0
             && self.height > 0
             && self.rgba.len() as u64 == u64::from(self.width) * u64::from(self.height) * 4
+    }
+
+    /// The box (x, y, width, height) around the visible pixels, if any.
+    #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "inside a picture whose sides are u32"
+    )]
+    pub fn content_box(&self) -> Option<(u32, u32, u32, u32)> {
+        if !self.is_whole() {
+            return None;
+        }
+        let width = self.width as usize;
+        let mut bounds: Option<(usize, usize, usize, usize)> = None;
+        for (i, p) in self.rgba.as_chunks::<4>().0.iter().enumerate() {
+            if p[3] == 0 {
+                continue;
+            }
+            let (x, y) = (i % width, i / width);
+            bounds = Some(match bounds {
+                None => (x, y, x, y),
+                Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+            });
+        }
+        let (x0, y0, x1, y1) = bounds?;
+        Some((
+            x0 as u32,
+            y0 as u32,
+            (x1 - x0 + 1) as u32,
+            (y1 - y0 + 1) as u32,
+        ))
+    }
+
+    /// Whether an icon's picture covers most of its bitmap. One that exists only at small sizes
+    /// comes placed in a corner or the middle of a bigger bitmap, and is not to be drawn as if it
+    /// were that big.
+    #[must_use]
+    pub fn fills_canvas(&self) -> bool {
+        const PERCENT: u64 = 60;
+        self.content_box().is_some_and(|(_, _, w, h)| {
+            u64::from(w.max(h)) * 100 >= u64::from(self.width.max(self.height)) * PERCENT
+        })
     }
 
     /// Draws `overlay` (RGBA, straight alpha) over the bottom-left square of this picture, `side`
@@ -232,6 +278,34 @@ pub fn decode_photo_with(
     max_side: u32,
     fallback: Option<u16>,
 ) -> Result<Photo, DecodeError> {
+    decode_sized(bytes, &|_, _| max_side, fallback)
+}
+
+/// A picture that is to cover `area` (width and height in pixels), cut off where it is longer:
+/// upright, the first frame of an animation, and no larger than that takes. Never enlarged.
+pub fn decode_cover(bytes: &[u8], area: (u32, u32)) -> Result<Thumbnail, DecodeError> {
+    decode_sized(bytes, &|w, h| cover_side((w, h), area), None).map(|photo| photo.image)
+}
+
+/// The longest side of a picture of `size` made just large enough to cover `area`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "at most the picture's own side"
+)]
+fn cover_side(size: (u32, u32), area: (u32, u32)) -> u32 {
+    let share = |of: u32, side: u32| f64::from(of) / f64::from(side.max(1));
+    let scale = share(area.0, size.0).max(share(area.1, size.1)).min(1.);
+    (f64::from(size.0.max(size.1)) * scale).ceil().max(1.) as u32
+}
+
+/// [`decode_photo_with`], its longest side at most what `side` makes of the upright picture's width
+/// and height.
+fn decode_sized(
+    bytes: &[u8],
+    side: &dyn Fn(u32, u32) -> u32,
+    fallback: Option<u16>,
+) -> Result<Photo, DecodeError> {
     let patched = cur_as_ico(bytes);
     let bytes: &[u8] = &patched;
     let mut reader = ImageReader::new(Cursor::new(bytes))
@@ -264,6 +338,7 @@ pub fn decode_photo_with(
     } else {
         (raw_width, raw_height)
     };
+    let max_side = side(width, height);
     let scaled = (format == Some(ImageFormat::Jpeg)
         && (raw_width > max_side || raw_height > max_side))
         .then(|| jpeg_scaled(bytes, raw_width, raw_height, max_side))
@@ -742,6 +817,26 @@ mod tests {
             height: side,
             rgba: rgba.repeat((side * side) as usize),
         }
+    }
+
+    #[test]
+    fn a_picture_that_covers_an_area_is_no_larger_than_that() {
+        // Wider and taller than the area, the same shape, one side already short, all smaller.
+        for (size, area, longest) in [
+            ((6000, 3000), (1920, 1080), 2160),
+            ((3000, 6000), (1920, 1080), 3840),
+            ((3840, 2160), (1920, 1080), 1920),
+            ((10_000, 900), (1920, 1080), 10_000),
+            ((40, 20), (1920, 1080), 40),
+        ] {
+            assert_eq!(cover_side(size, area), longest, "{size:?} over {area:?}");
+        }
+        let mut png = Cursor::new(Vec::new());
+        RgbaImage::from_pixel(400, 100, Rgba([9, 9, 9, 255]))
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        let picture = decode_cover(&png.into_inner(), (60, 50)).unwrap();
+        assert_eq!((picture.width, picture.height), (200, 50));
     }
 
     #[test]

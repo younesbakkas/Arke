@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Virtual files of archives that can't be read one by one in little time (see
 //! [`super::RemoteItems`]): a solid 7z would be decoded from its start for each of them.
 

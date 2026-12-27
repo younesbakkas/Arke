@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests: the sidebar and the Home page.
 
 use super::*;
@@ -356,6 +360,36 @@ fn a_drive_plugged_in_shows_in_the_sidebar(cx: &mut TestAppContext) {
     wait_until(cx, &view, "the drive gone", |v| !has_usb(v));
 }
 
+/// Places are named as they are read, so another language reads them again.
+#[gpui::test]
+fn places_are_named_in_the_new_language(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\d", vec![file("a.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), r"C:\d");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    let store = cx.cx.update(crate::settings::SettingsStore::global);
+    cx.cx
+        .update(|cx| crate::follow_settings::follow_language_setting(&store, cx));
+    cx.run_until_parked();
+
+    // What the system calls it now.
+    shell.extra_places.lock().push(Place {
+        label: "Bureau".into(),
+        path: PathBuf::from(r"C:\Users\me\Desktop"),
+        kind: PlaceKind::Folder(KnownFolder::Desktop),
+    });
+    store.update(cx, |s, cx| {
+        s.update(
+            |st| st.language = crate::settings::Language::of("fr").unwrap(),
+            cx,
+        );
+    });
+    wait_until(cx, &view, "the name in the new language", |v| {
+        v.places.iter().any(|p| p.label == "Bureau")
+    });
+}
+
 /// #1667: Home's network cards tell how full a mapped drive is, as the sidebar does; one whose
 /// server hasn't told has its name only.
 #[gpui::test]
@@ -650,4 +684,70 @@ fn a_folder_that_fails_to_open_from_home_leaves_home(cx: &mut TestAppContext) {
             [arke_core::Location::Folder(PathBuf::from(r"C:\w"))]
         );
     });
+}
+
+/// #2316: a disc drive opened from Home does what File Explorer's This PC does: runs the program
+/// the disc names (its default command), and Home stays; a disc that names none opens.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "Windows drive letters")]
+fn a_disc_that_names_a_program_runs_it_from_home(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\w", vec![file("a.txt", 1)]);
+    fs.insert_dir(r"E:\", vec![file("autorun.inf", 1)]);
+    fs.insert_dir(r"F:\", vec![file("song.mp3", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    shell.autorun_discs.lock().push(PathBuf::from(r"E:\"));
+    // The fake shell lists no drive of its own.
+    for (label, root) in [("Setup (E:)", r"E:\"), ("Songs (F:)", r"F:\")] {
+        shell.extra_places.lock().push(Place {
+            label: label.into(),
+            path: PathBuf::from(root),
+            kind: PlaceKind::Drive {
+                remote: false,
+                space: None,
+            },
+        });
+    }
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), r"C:\w");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\w"));
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(1600.)));
+    screen::connect(cx);
+    open_home(cx, false);
+    // Presses the drive card `label` on Home, once Home lists it.
+    let press = |cx: &mut VisualTestContext, label: &str| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let id = screen::Screen::read(cx)
+                .in_order()
+                .into_iter()
+                .find(|n| n.element().contains("\"home-drive\"") && n.label() == label)
+                .map(|n| n.id());
+            if let Some(id) = id {
+                cx.simulate_a11y_action(id, gpui::AccessibleAction::Click);
+                cx.run_until_parked();
+                return;
+            }
+            assert!(Instant::now() < deadline, "Home doesn't list {label}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    press(cx, "Setup (E:)");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while shell.discs_run.lock().is_empty() {
+        cx.run_until_parked();
+        assert!(Instant::now() < deadline, "the disc's program was not run");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("home-path-row").is_some(), "Home stays");
+
+    // An optical drive whose disc names nothing (its default is to open it) opens in Arke.
+    shell.optical_drives.lock().push(PathBuf::from(r"F:\"));
+    press(cx, "Songs (F:)");
+    wait_until(cx, &view, "the disc opens", loaded(r"F:\"));
+    assert_eq!(*shell.discs_run.lock(), [PathBuf::from(r"E:\")]);
 }

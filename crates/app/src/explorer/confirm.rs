@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Confirmation dialogs: before recycling (when enabled), before deleting permanently, on
 //! extension changes, on a rename onto a taken name (`ops/taken_name.rs`), and about items a copy
 //! or move kept back because the destination can't keep some of their properties. The name
@@ -51,9 +55,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("enter", ConfirmOk, Some(CONTEXT)),
         KeyBinding::new("escape", ConfirmCancel, Some(CONTEXT)),
-        // The access keys of Explorer's Yes / No dialogs.
+        // The access keys of Explorer's Yes / No dialogs; also with Shift, still held down from
+        // the Shift+Delete that asked (#2469).
         KeyBinding::new("y", ConfirmYes, Some(CONTEXT)),
+        KeyBinding::new("shift-y", ConfirmYes, Some(CONTEXT)),
         KeyBinding::new("n", ConfirmCancel, Some(CONTEXT)),
+        KeyBinding::new("shift-n", ConfirmCancel, Some(CONTEXT)),
         // Like Explorer's: the arrows go from button to button as Tab does, round the dialog.
         KeyBinding::new("left", DialogPrev, Some(CONTEXT)),
         KeyBinding::new("right", DialogNext, Some(CONTEXT)),
@@ -764,7 +771,7 @@ impl Explorer {
             if dialog.wait == AdminWait::Asking {
                 dialog.wait = AdminWait::Approving;
                 let op = dialog.op.clone();
-                self.run_elevated(op, None, Vec::new(), cx);
+                self.run_elevated(op, None, super::ops::Names::Ask(Vec::new()), cx);
             }
             cx.notify();
             return;

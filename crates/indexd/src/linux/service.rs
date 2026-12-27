@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The service itself: the disks it follows, each with its journal and the thread reading its
 //! fanotify group, and what keeps that right as disks come and go and the service stops and
 //! starts.

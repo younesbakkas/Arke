@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The service's pipe server: accepts only allowed users, one thread per connection.
 //!
 //! - The pipe ACL grants only SYSTEM and the users named at install (read and write data, no
@@ -37,6 +41,7 @@ use windows::Win32::UI::Shell::{GetProfilesDirectoryW, GetUserProfileDirectoryW}
 use windows::core::{PCWSTR, PWSTR};
 
 use crate::changes::{Cached, Privacy, to_changes};
+use crate::removal::Lent;
 use crate::usn::{ReadError, Volume, Wait, Waiter};
 
 /// While reading the MFT for a listing, how often to look whether the client is still there.
@@ -396,6 +401,10 @@ impl Server {
     /// Sends changes from `from`; once caught up, waits for new ones (a waiting journal read,
     /// woken by the file system; polling where that isn't available). A folder renamed or moved
     /// goes as one change with its old path when the client takes that ([`Agreed::renames`]).
+    ///
+    /// Ends with an error once Windows wants the drive to itself ([`Lent`]). The client sees the
+    /// connection end and follows again from the last position it got, which misses nothing if
+    /// the drive stayed after all.
     fn follow(
         &self,
         io: &mut PipeIo,
@@ -417,20 +426,32 @@ impl Server {
         let mut caught_up = false;
         let mut last_sent = Instant::now();
         let mut buf = vec![0u8; READ_BUF];
-        let mut resolve = Cached::new(|frn| volume.path_of(frn));
-        let mut waiter = self.stop_event.as_ref().and_then(|_| {
+        let waiter = self.stop_event.as_ref().and_then(|_| {
             Waiter::open(root)
                 .inspect_err(|err| {
                     log::info!("{}: no waiting reads, polling: {err}", root.display());
                 })
                 .ok()
         });
+        let on = volume.handle();
+        let drive = Lent::new(Followed { volume, waiter }, on)?;
+        if let Err(err) = drive.registered() {
+            log::info!("{}: not told before a removal: {err}", root.display());
+        }
+        let asked_back = || {
+            log::info!("{}: let go, Windows wants the drive", root.display());
+            io::Error::other("the drive is wanted back")
+        };
+        let mut resolve = Cached::new(|frn| drive.with(|f| f.volume.path_of(frn)).flatten());
         let mut empty_wakes = 0u32;
         loop {
             if self.stopped() {
                 return Ok(());
             }
-            let (next, records) = match volume.read(data.id, usn, &mut buf) {
+            let read = drive
+                .with(|f| f.volume.read(data.id, usn, &mut buf))
+                .ok_or_else(asked_back)?;
+            let (next, records) = match read {
                 Ok(batch) => batch,
                 Err(ReadError::Lost) => return write_reply(io, &Reply::Lost),
                 Err(ReadError::Io(err)) => {
@@ -447,47 +468,25 @@ impl Server {
                     write_reply(io, &Reply::Ping)?;
                     last_sent = Instant::now();
                 }
-                match (&waiter, &self.stop_event) {
-                    (Some(w), Some(stop)) => {
-                        // Wake for the next ping at the latest (it also notices a gone client).
-                        let left = PING
-                            .saturating_sub(last_sent.elapsed())
-                            .max(Duration::from_millis(50));
-                        // Waking with nothing to read, or a failed wait, counts against the
-                        // waiter; one poll interval is slept after a failure so it can't spin.
-                        let failed = match w.wait(data.id, usn, left, stop.0) {
-                            Ok(Wait::Ready) => None,
-                            Ok(Wait::TimedOut | Wait::Stopped) => {
-                                empty_wakes = 0;
-                                continue;
-                            }
-                            Err(err) => {
-                                std::thread::sleep(POLL);
-                                Some(err)
-                            }
-                        };
-                        empty_wakes += 1;
-                        if empty_wakes > MAX_EMPTY_WAKES {
-                            match failed {
-                                Some(err) => log::info!(
-                                    "{}: waiting reads keep failing, polling: {err}",
-                                    root.display()
-                                ),
-                                None => log::info!(
-                                    "{}: waiting reads return early, polling",
-                                    root.display()
-                                ),
-                            }
-                            waiter = None;
-                        }
-                    }
-                    _ => std::thread::sleep(POLL),
-                }
+                // Wake for the next ping at the latest (it also notices a gone client).
+                let left = PING
+                    .saturating_sub(last_sent.elapsed())
+                    .max(Duration::from_millis(50));
+                let at = Cursor {
+                    journal: data.id,
+                    usn,
+                };
+                self.rest(&drive, root, at, left, &mut empty_wakes)
+                    .ok_or_else(asked_back)?;
                 continue;
             }
             empty_wakes = 0;
             usn = next;
             let changes = to_changes(&records, &mut resolve, privacy, agreed.renames());
+            // Let go halfway through these: some have no path, so they are read again later.
+            if drive.with(|_| ()).is_none() {
+                return Err(asked_back());
+            }
             if !changes.is_empty() {
                 write_reply(
                     io,
@@ -503,6 +502,57 @@ impl Server {
             }
         }
     }
+
+    /// Sleeps until there may be records past `at`, for at most `limit`. `None` once the drive is
+    /// wanted back. `empty_wakes` counts the times in a row that this returned too early.
+    fn rest(
+        &self,
+        drive: &Lent<Followed>,
+        root: &Path,
+        at: Cursor,
+        limit: Duration,
+        empty_wakes: &mut u32,
+    ) -> Option<()> {
+        let woke = drive.with(|f| {
+            let (waiter, stop) = f.waiter.as_ref().zip(self.stop_event.as_ref())?;
+            Some(waiter.wait(at.journal, at.usn, limit, &[stop.0, drive.asked()]))
+        })?;
+        // Waking with nothing to read, or a failed wait, counts against the waiter; one poll
+        // interval is slept after a failure so it can't spin.
+        let failed = match woke {
+            Some(Ok(Wait::Ready)) => None,
+            Some(Ok(Wait::TimedOut | Wait::Stopped)) => {
+                *empty_wakes = 0;
+                return Some(());
+            }
+            Some(Err(err)) => {
+                std::thread::sleep(POLL);
+                Some(err)
+            }
+            None => {
+                std::thread::sleep(POLL);
+                return Some(());
+            }
+        };
+        *empty_wakes += 1;
+        if *empty_wakes > MAX_EMPTY_WAKES {
+            match failed {
+                Some(err) => log::info!(
+                    "{}: waiting reads keep failing, polling: {err}",
+                    root.display()
+                ),
+                None => log::info!("{}: waiting reads return early, polling", root.display()),
+            }
+            drive.with(|f| f.waiter = None)?;
+        }
+        Some(())
+    }
+}
+
+/// What following a drive's journal holds open on it.
+struct Followed {
+    volume: Volume,
+    waiter: Option<Waiter>,
 }
 
 struct Client {

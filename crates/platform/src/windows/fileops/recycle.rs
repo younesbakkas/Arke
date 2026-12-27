@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Deleting to the Recycle Bin with Arke's progress.
 //!
 //! The items are told apart before any of them moves ([`Limits::sort`]), and each part goes its

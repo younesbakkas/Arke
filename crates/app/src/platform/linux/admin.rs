@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! "Continue as administrator" on Linux (#586): Arke's side of running an operation as root.
 //! The system's permission prompt is polkit's: Arke starts its own program as the helper
 //! (`arke_platform::linux::admin`, which checks and runs the request) through `pkexec`, whose

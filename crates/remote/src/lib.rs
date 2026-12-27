@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! arke-remote: remote locations (SFTP, WebDAV, FTP, and phones over Windows Portable Devices)
 //! behind Arke's [`arke_core::Fs`] trait.
 //!
@@ -44,6 +48,8 @@ pub mod testing_mtp;
 #[cfg(windows)]
 pub mod wpd;
 
+/// The encodings [`Remotes::set_name_encoding`] takes.
+pub use encoding_rs::Encoding;
 pub use error::{HostKey, RemoteError, RemoteResult};
 pub use hub::{NoProgress, Remotes, RemotesConfig, TransferSink};
 pub use routing::RoutingFs;

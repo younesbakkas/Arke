@@ -41,6 +41,8 @@ minisign-verify.workspace = true
 # HWND of the GPUI window, so shell dialogs are owned by it
 raw-window-handle = "0.6"
 image.workspace = true
+# The small pictures kept as workspaces' icons, in their JSON file (`workspace_icon.rs`)
+base64.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 thiserror.workspace = true

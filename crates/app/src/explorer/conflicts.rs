@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Name conflicts of a copy or move, settled in Arke before anything runs, the way File Explorer
 //! settles them, so Windows' "Replace or Skip Files" dialog never appears.
 //!
@@ -653,7 +657,7 @@ pub(crate) fn settle_with_user(
 /// the job's card says so meanwhile. Asked in another window when the tab is gone. `None` when the
 /// job was cancelled in the operation center, the dialog went away unanswered, or nobody is left
 /// to ask. Background thread.
-pub(super) fn ask_user<T>(
+pub(super) fn ask_user<T: 'static>(
     ask: &flume::Sender<AppEvent>,
     question: AppEvent,
     answer: &flume::Receiver<T>,

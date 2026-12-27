@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests of a "This PC" search that keeps up with the disk by itself (#2343): what is made,
 //! deleted or renamed comes and goes, nothing else asks the index again, and everything on screen
 //! stays where it is.
@@ -193,6 +197,37 @@ fn a_renamed_folder_takes_its_hits_along(cx: &mut TestAppContext) {
         .rename_dir(Path::new(r"C:\docs\work"), Path::new(r"C:\docs\job"));
     pc.changed(&[r"C:\docs\work", r"C:\docs\job", r"C:\docs\job\plan.txt"]);
     pc.wait_hits("where it is now", &[r"job\plan.txt"]);
+}
+
+/// #2295: a hit renamed here stays though the index no longer finds it, and once only when it does;
+/// one renamed by another program still goes.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn a_hit_renamed_here_stays(cx: &mut TestAppContext) {
+    let docs = Path::new(DOCS);
+    let files = vec![file("report-a.txt", 1), file("report-b.txt", 1)];
+    let mut pc = Pc::search(cx, files, "report", false);
+    let renamed = |pc: &mut Pc, from: &str, to: &str| {
+        pc.fs.remove(docs, from);
+        pc.fs.add_file(docs, to, 1);
+        let pair = [(docs.join(from), docs.join(to))];
+        pc.cx
+            .update(|_, cx| cx.defer(move |cx| crate::workspace::follow_own_renames(&pair, cx)));
+        pc.changed(&[&format!(r"{DOCS}\{from}"), &format!(r"{DOCS}\{to}")]);
+        pc.settle();
+    };
+    renamed(&mut pc, "report-a.txt", "idea.txt");
+    pc.wait_hits("stays", &["idea.txt", "report-b.txt"]);
+    // Something else changing asks the index again.
+    pc.make("report-c.txt");
+    pc.wait_hits("still", &["idea.txt", "report-b.txt", "report-c.txt"]);
+    renamed(&mut pc, "idea.txt", "report-a.txt");
+    pc.wait_hits("once", &["report-a.txt", "report-b.txt", "report-c.txt"]);
+
+    pc.fs.remove(docs, "report-b.txt");
+    pc.fs.add_file(docs, "other.txt", 1);
+    pc.changed(&[r"C:\docs\report-b.txt", r"C:\docs\other.txt"]);
+    pc.wait_hits("another program's", &["report-a.txt", "report-c.txt"]);
 }
 
 /// Rows coming in above leave the cursor and the selection on their hits and the list where it is

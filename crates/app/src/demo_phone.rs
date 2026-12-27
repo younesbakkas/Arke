@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! A made-up phone for screenshots and recordings, in builds with the `demo-devices` feature only
 //! (never a release): `ARKE_DEMO_PHONE=Name=C:\folder` shows a device called Name whose storages
 //! are the folder's subfolders, read into memory at start. What is written to it stays in memory.

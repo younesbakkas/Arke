@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Where the current user's known folders (Desktop, Downloads...) are, as the shell says
 //! (`SHGetKnownFolderPath`, which already answers with the folder's new place after it was moved
 //! with its Location tab), and the one map every name and icon of such a folder goes through (#1820).
@@ -104,7 +108,6 @@ impl KnownMap {
     }
 
     /// Which known folder `path` is, wherever the user put it.
-    #[cfg(test)]
     pub(crate) fn kind_of(&self, path: &Path) -> Option<KnownFolder> {
         self.item(path).map(|i| i.kind)
     }

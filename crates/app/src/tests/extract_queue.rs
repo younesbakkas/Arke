@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests for extracting several archives at once (#407): each goes into a folder of its own,
 //! and a tab's extractions and compressions run one after another. The ones waiting are listed in
 //! the operation center, where Cancel takes one out of the line before it starts.
@@ -145,6 +149,56 @@ fn several_archives_extract_each_into_its_own_folder(cx: &mut TestAppContext) {
             .all(|(_, state, _)| matches!(state, JobState::Done { .. })),
         "{done:?}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #1501: with two panes, archives extract into the other pane's folder, each in a folder of its
+/// own, and files compress into a zip there. Neither is offered with one pane, nor extracting for
+/// what isn't an archive.
+#[gpui::test]
+fn archives_go_to_and_come_from_the_other_pane(cx: &mut TestAppContext) {
+    let dir = sandbox("peer");
+    let other = dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    make_zip(&dir.join("one.zip"), "one.txt", "first");
+    std::fs::write(dir.join("a.txt"), "plain").unwrap();
+    let fs = FakeFs::new();
+    fs.insert_dir(&dir, vec![file("a.txt", 5), file("one.zip", 100)]);
+    fs.insert_dir(&other, vec![]);
+    let (ws, cx) = setup_workspace(cx, fs, dir.to_str().unwrap());
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(dir.to_str().unwrap()));
+    let extract = t!("menu.extract_to_other_pane").into_owned();
+    let compress = t!("menu.compress_to_other_pane").into_owned();
+
+    menu_on(&view, cx, &["one.zip"]);
+    let labels = menu_labels(&view, cx).expect("menu open");
+    assert!(
+        !labels.contains(&extract) && !labels.contains(&compress),
+        "{labels:?}"
+    );
+    cx.simulate_keystrokes("escape");
+    let (left, _) = tabs::split_to(&ws, cx, other.to_str().unwrap());
+
+    menu_on(&left, cx, &["one.zip"]);
+    let labels = menu_labels(&left, cx).expect("menu open");
+    assert!(labels.contains(&extract), "{labels:?}");
+    run_command(&left, cx, MenuCommand::ExtractToPeer);
+    wait_until(cx, &left, "extracted", |v| v.archives.jobs.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(other.join("one").join("one.txt")).unwrap(),
+        "first"
+    );
+    assert!(!dir.join("one").exists(), "nothing here");
+
+    menu_on(&left, cx, &["a.txt"]);
+    let labels = menu_labels(&left, cx).expect("menu open");
+    assert!(!labels.contains(&extract), "{labels:?}");
+    assert!(labels.contains(&compress), "{labels:?}");
+    run_command(&left, cx, MenuCommand::CompressToPeer);
+    wait_until(cx, &left, "compressed", |v| v.archives.jobs.is_empty());
+    assert!(other.join("a.zip").is_file());
+    assert!(!dir.join("a.zip").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

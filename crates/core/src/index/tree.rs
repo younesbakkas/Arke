@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What the index holds below a folder: the children table, finding a folder's node, and the
 //! items under it with the changes since the build applied.
 

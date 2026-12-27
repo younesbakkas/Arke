@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! "Open folders in Arke": shows folders opened from anywhere in Arke instead of File Explorer.
 //!
 //! This is the net for what the folder handler registration (`folder_handler.rs`) cannot reach:
@@ -700,7 +704,8 @@ fn integrity_level(process: windows::Win32::Foundation::HANDLE) -> Option<u32> {
     })
 }
 
-fn shift_down() -> bool {
+/// Whether Shift is held down now, whichever window has the keyboard. Any thread.
+pub fn shift_down() -> bool {
     // SAFETY: plain Win32 call; reads the key state, installs nothing.
     unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) < 0 }
 }
@@ -1020,7 +1025,11 @@ impl Watch {
                     select,
                     explorer_thread,
                     early: false,
-                    unchecked: false,
+                    // File Explorer may show a drive that Arke can't see.
+                    unchecked: matches!(
+                        target,
+                        Target::Folder(folder) if drive_not_seen(folder, drive_type)
+                    ),
                     reply,
                     explorer_kept: Arc::clone(&kept),
                 };
@@ -2664,6 +2673,17 @@ fn how_to_look(path: &Path, drive_type: impl FnOnce(u8) -> u32) -> Look {
     }
 }
 
+/// Whether `path` is on a drive letter Windows says nothing about here: a program's own drive,
+/// shown only to the programs it lets in. File Explorer may be one of them while Arke isn't, so
+/// Arke looks at the folder before File Explorer's window on it is closed.
+fn drive_not_seen(path: &Path, drive_type: impl FnOnce(u8) -> u32) -> bool {
+    // `GetDriveTypeW`: DRIVE_UNKNOWN and DRIVE_NO_ROOT_DIR.
+    let bytes = path.as_os_str().as_encoded_bytes();
+    bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(1) == Some(&b':')
+        && matches!(drive_type(bytes[0]), 0 | 1)
+}
+
 /// `GetDriveTypeW` for the drive `letter`.
 fn drive_type(letter: u8) -> u32 {
     let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
@@ -3026,6 +3046,21 @@ mod tests {
         }
         assert_eq!(no_drive(r"C:dir"), Look::Skip);
         assert_eq!(no_drive("dir"), Look::Skip);
+    }
+
+    /// A folder File Explorer shows on a drive Arke can't see is looked at before its window goes.
+    #[test]
+    fn a_drive_nothing_is_known_about_is_looked_at_first() {
+        let seen = |kind: u32| !drive_not_seen(Path::new(r"M:\Users\me\Desktop"), |_| kind);
+        // DRIVE_UNKNOWN, DRIVE_NO_ROOT_DIR.
+        assert!(!seen(0) && !seen(1));
+        // DRIVE_CDROM among them: a disc may take seconds to spin up.
+        for kind in [DRIVE_FIXED, DRIVE_REMOVABLE, DRIVE_RAMDISK, DRIVE_REMOTE, 5] {
+            assert!(seen(kind), "{kind}");
+        }
+        assert!(!drive_not_seen(Path::new(r"\\nas\share"), |_| -> u32 {
+            panic!("no drive type for a share")
+        }));
     }
 
     /// A process whose first window came while the state was in use is noted as left alone, and

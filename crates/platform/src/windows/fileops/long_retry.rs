@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What the copy engine leaves of an item with a path past `MAX_PATH` (#1905, #2234).
 //!
 //! The engine can't copy or move such a path. It reports the first item it can't take (as an 8.3

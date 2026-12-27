@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Things the log says once per run: the first time of each case, so a line that could repeat
 //! doesn't push older history out of the capped `arke.log`.
 

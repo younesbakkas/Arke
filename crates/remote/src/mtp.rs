@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Phones and other portable devices (#292), as remote locations `mtp://<device>/<path>`.
 //!
 //! Windows talks to them through Windows Portable Devices (WPD), its own MTP driver stack and

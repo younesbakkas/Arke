@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Folders pinned to Quick Access in Windows' File Explorer also become Arke favorites (#45).
 //!
 //! One way only: Arke reads Explorer's pins and never changes them. A pin that appears in
@@ -96,7 +100,7 @@ pub(crate) fn sync(settings: &mut Settings, windows_pinned: &[PathBuf], places: 
         if seen.contains(&key(path)) || is_favorite(settings, path, places) {
             continue;
         }
-        settings.pinned.push(path.clone());
+        settings.add_row(path);
         changed = true;
     }
     if settings.quick_access_seen.as_deref() != Some(windows_pinned) {

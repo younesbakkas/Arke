@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Folder listings read through a handle to the folder (`GetFileInformationByHandleEx`), for
 //! folders on this PC's drives.
 //!
@@ -45,6 +49,7 @@ mod full {
     pub(super) const NEXT: usize = 0;
     pub(super) const CREATED: usize = 8;
     pub(super) const MODIFIED: usize = 24;
+    pub(super) const CHANGED: usize = 32;
     pub(super) const SIZE: usize = 40;
     pub(super) const ATTRIBUTES: usize = 56;
     pub(super) const NAME_LENGTH: usize = 60;
@@ -346,6 +351,7 @@ impl Buffer {
                 size: u64_at(head, full::SIZE)?,
                 modified: u64_at(head, full::MODIFIED)?,
                 created: u64_at(head, full::CREATED)?,
+                changed: u64_at(head, full::CHANGED)?,
             };
             entries.extend(listed.entry(text));
             let next = u32_at(head, full::NEXT)? as usize;
@@ -383,9 +389,10 @@ mod tests {
     /// A `FILE_FULL_DIR_INFO` record: name, size, attributes, reparse tag.
     type Record<'a> = (&'a str, u64, u32, u32);
 
-    /// 2025-11-29 02:00:00 UTC and an hour later, as FILETIMEs.
+    /// 2025-11-29 02:00:00 UTC, an hour later and two, as FILETIMEs.
     const CREATED: u64 = 134_088_552_000_000_000;
     const MODIFIED: u64 = CREATED + 36_000_000_000;
+    const CHANGED: u64 = MODIFIED + 36_000_000_000;
 
     /// A buffer as the kernel fills it: records on multiples of 8, what was there before after
     /// the last one.
@@ -402,6 +409,7 @@ mod tests {
             put(full::NEXT, &(next as u32).to_le_bytes());
             put(full::CREATED, &CREATED.to_le_bytes());
             put(full::MODIFIED, &MODIFIED.to_le_bytes());
+            put(full::CHANGED, &CHANGED.to_le_bytes());
             put(full::SIZE, &size.to_le_bytes());
             put(full::ATTRIBUTES, &attributes.to_le_bytes());
             put(full::NAME_LENGTH, &(name.len() as u32).to_le_bytes());
@@ -431,6 +439,7 @@ mod tests {
         assert_eq!(offset_of!(Info, NextEntryOffset), full::NEXT);
         assert_eq!(offset_of!(Info, CreationTime), full::CREATED);
         assert_eq!(offset_of!(Info, LastWriteTime), full::MODIFIED);
+        assert_eq!(offset_of!(Info, ChangeTime), full::CHANGED);
         assert_eq!(offset_of!(Info, EndOfFile), full::SIZE);
         assert_eq!(offset_of!(Info, FileAttributes), full::ATTRIBUTES);
         assert_eq!(offset_of!(Info, FileNameLength), full::NAME_LENGTH);
@@ -470,7 +479,26 @@ mod tests {
         let time = crate::time::system_time_from_filetime;
         assert_eq!(entries[0].modified, time(MODIFIED));
         assert_eq!(entries[0].created, time(CREATED));
+        assert_eq!(entries[0].changed, time(CHANGED));
         assert_eq!(entries[3].attributes, ARCHIVE | REPARSE);
+    }
+
+    /// A file whose dates are all set back, as a copy or a program that keeps old dates leaves
+    /// it, still says when it came.
+    #[test]
+    fn a_file_with_old_dates_says_when_it_came() {
+        use std::os::windows::fs::FileTimesExt as _;
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let dir = tmp_dir.path();
+        let file = std::fs::File::create(dir.join("old.txt")).unwrap();
+        let old = crate::time::system_time_from_filetime(CREATED).unwrap();
+        let dates = std::fs::FileTimes::new().set_modified(old).set_created(old);
+        file.set_times(dates).unwrap();
+        drop(file);
+        let mut listing = open(dir, &wide(dir.join("*"))).unwrap().unwrap();
+        let entry = listing.next().unwrap().unwrap();
+        assert_eq!((entry.modified, entry.created), (Some(old), Some(old)));
+        assert!(entry.last_changed() > Some(old));
     }
 
     /// A buffer that doesn't read as records is refused, and never read past its end.

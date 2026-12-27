@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Rendering for `Explorer`.
 //!
 //! - **Top bar** is drawn on the frame (transparent): back/forward/up, path, filter box, drag area,
@@ -14,8 +18,8 @@ use std::rc::Rc;
 
 use arke_core::SortColumn;
 use gpui::{
-    AnyElement, App, Context, Global, MouseButton, MouseDownEvent, MouseUpEvent,
-    NavigationDirection, Pixels, Window, div, prelude::*, px,
+    AnyElement, Context, MouseButton, MouseDownEvent, MouseUpEvent, NavigationDirection, Pixels,
+    Window, div, prelude::*, px,
 };
 
 use super::drop_policy::Role;
@@ -35,6 +39,7 @@ pub(super) mod list;
 mod name_text;
 mod photo_scrubber;
 mod photos;
+pub(super) mod tag_marks;
 pub(super) mod toasts;
 
 pub(crate) use photo_scrubber::ScrubberState;
@@ -224,6 +229,7 @@ impl Explorer {
     /// needed (preview, parent, folder sizes).
     fn before_render(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.on_frame(window, cx);
+        self.follow_tag_drag(cx);
         // Before the columns are laid out: a zip has two of its own.
         self.sync_archive_facts();
         self.follow_localized(cx);
@@ -284,6 +290,10 @@ impl Explorer {
         self.sync_status_total();
         self.sync_asked_sizes();
         self.sync_cloud_states(window, cx);
+        self.sync_version_marks(cx);
+        self.sync_program_marks(cx);
+        self.sync_tags(window, cx);
+        self.sync_menu_tags(window, cx);
     }
 }
 
@@ -323,6 +333,8 @@ impl Render for Explorer {
             .when(!self.marks_here() && crate::layout::marks::on(), |d| {
                 d.opacity(0.45)
             })
+            // Before what is on the items, whose own tooltips come first.
+            .child(self.render_hover_tip(cx))
             .child(
                 // The paper: the single sheet holding the list
                 div()
@@ -337,7 +349,7 @@ impl Render for Explorer {
                     .rounded(theme::r_paper())
                     .bg(theme::paper())
                     .shadow(theme::elev_2())
-                    .children(backdrop_layer(cx))
+                    .children(super::backdrop::layer(window, cx))
                     // Split view: the active side's paper is faintly tinted too, under its rows,
                     // beside its accent edge (D779).
                     .children((self.pane.split && self.pane.active).then(active_tint))
@@ -349,6 +361,7 @@ impl Render for Explorer {
                             .min_h_0()
                             .child(
                                 div()
+                                    .relative()
                                     .flex()
                                     .flex_col()
                                     .flex_1()
@@ -367,12 +380,13 @@ impl Render for Explorer {
                                     // The status row under the list (`status_chip.rs`, #528):
                                     // the preview pane beside it runs to the paper's bottom,
                                     // its divider and details with it.
-                                    .children(self.render_status_row(cx)),
+                                    .children(self.render_status_row(window, cx)),
                             )
                             .children(self.render_preview_appearing(window, cx)),
                     )
                     .children((self.pane.split && self.pane.active).then(active_outline))
                     .children(searching.then(search_outline))
+                    .children(self.render_carried_tag(window, cx))
                     .children(self.render_toast_stack(cx)),
             )
             .children(self.render_floating(window, cx))
@@ -413,6 +427,7 @@ impl Explorer {
             .on_action(cx.listener(Self::unless_asking(Self::focus_search)))
             .on_action(cx.listener(Self::unless_asking(Self::focus_computer_search)))
             .on_action(cx.listener(Self::unless_asking(Self::toggle_search_mode)))
+            .on_action(cx.listener(Self::unless_asking(Self::on_run_custom)))
             .on_action(cx.listener(Self::unless_asking(Self::copy_as_path)))
             .on_action(cx.listener(Self::unless_asking(Self::add_to_shelf)))
             .on_action(cx.listener(Self::unless_asking(Self::toggle_hidden)))
@@ -424,6 +439,7 @@ impl Explorer {
             .on_action(cx.listener(Self::unless_asking(Self::copy_files)))
             .on_action(cx.listener(Self::unless_asking(Self::cut_files)))
             .on_action(cx.listener(Self::unless_asking(Self::paste_files)))
+            .on_action(cx.listener(Self::unless_asking(Self::paste_shortcut)))
             .on_action(cx.listener(Self::unless_asking(Self::delete_files)))
             .on_action(cx.listener(Self::unless_asking(Self::delete_permanently)))
             .on_action(cx.listener(Self::unless_asking(Self::undo_file_op)))
@@ -439,7 +455,7 @@ impl Explorer {
                 if this.confirm_dialog.is_open() {
                     return;
                 }
-                if this.pane.split {
+                if this.pane.beside {
                     cx.emit(ExplorerEvent::FocusOtherPane);
                 } else {
                     cx.propagate();
@@ -679,60 +695,6 @@ impl Explorer {
         list.opacity(FLOOR + (1. - FLOOR) * crate::motion::ease_out(t))
             .into_any_element()
     }
-}
-
-/// Background image covering the list paper, drawn underneath (gpui reads and decodes it in the
-/// background). None if unset.
-fn backdrop_layer(cx: &mut App) -> Option<impl IntoElement> {
-    let (path, opacity) = theme::backdrop()?;
-    // The first frame it is drawn in (again, after it was dropped): from now on it is held in
-    // memory and can be given back.
-    if !cx.has_global::<BackdropHeld>() {
-        cx.set_global(BackdropHeld);
-        crate::droppable::register(cx, "background image", drop_backdrop);
-    }
-    Some(
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .rounded(theme::r_paper())
-            .overflow_hidden()
-            .opacity(opacity)
-            .child(
-                gpui::img(path)
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Cover),
-            ),
-    )
-}
-
-/// Present while the background image is held in memory: drawn since the app started or since it
-/// was last dropped. Tells [`drop_backdrop`] there is something to free, and that asking GPUI for
-/// the image now would not start a decode nobody wants.
-struct BackdropHeld;
-
-impl Global for BackdropHeld {}
-
-/// Gives back the background image's pixels and its copies in the windows' GPU memory, once no
-/// window is left to draw it (`crate::droppable`). Open windows keep it: dropping it under them
-/// would show an empty paper until it was decoded again, and a minimized one is restored to it. The
-/// next window decodes it again.
-fn drop_backdrop(cx: &mut App, _reason: crate::droppable::Reason) {
-    if !cx.has_global::<BackdropHeld>() || !cx.windows().is_empty() {
-        return;
-    }
-    cx.remove_global::<BackdropHeld>();
-    let Some((path, _)) = theme::backdrop() else {
-        return;
-    };
-    let resource = gpui::Resource::from(path);
-    // Already loaded here (the flag above says it was drawn), so this starts nothing.
-    if let Some(Ok(image)) = cx.fetch_asset::<gpui::ImgResourceLoader>(&resource) {
-        crate::media::drop_image_later(image, cx);
-    }
-    cx.remove_asset::<gpui::ImgResourceLoader>(&resource);
 }
 
 impl Explorer {

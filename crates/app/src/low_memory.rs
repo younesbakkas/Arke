@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The system's "memory is low" signal, on the UI thread.
 //!
 //! [`watch`] (called once at startup) listens through `arke_platform::memory` and, each time the

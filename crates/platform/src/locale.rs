@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Which of Arke's languages a system locale stands for: the same rules on every system, fed the
 //! locale names each system reports. Which names stand for which language is in `arke_lang`.
 

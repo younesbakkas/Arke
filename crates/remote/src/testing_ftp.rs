@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! A small FTP server for tests: plain FTP on 127.0.0.1 over a folder, passive mode, with the
 //! listing layouts, name encodings and misbehaviours the client has to cope with.
 
@@ -83,8 +87,12 @@ pub struct FtpOptions {
     pub no_epsv: bool,
     /// SIZE is not implemented.
     pub no_size: bool,
-    /// Names are GBK on the wire (and UTF-8 is not offered).
-    pub gbk: bool,
+    /// Names are in this encoding on the wire (and UTF-8 is not offered); FEAT says `GBK` when
+    /// it is that.
+    pub encoding: Option<&'static encoding_rs::Encoding>,
+    /// SIZE refuses a name with a `/` in it, and takes a bare one from the folder CWD went to
+    /// (#2722).
+    pub size_bare_only: bool,
     /// After the go-ahead of a transfer, nothing more happens on the data connection.
     pub stall_data: bool,
     /// Downloads go out slowly (4 KiB, 20 ms apart).
@@ -100,6 +108,15 @@ pub struct FtpOptions {
     pub mdtm: Option<&'static str>,
     /// How it misbehaves, if it does.
     pub hostile: Option<Hostile>,
+    /// A listing asked for by path answers with the folder itself (#2467); one without a path
+    /// lists the folder the client is in.
+    pub list_self: bool,
+    /// FEAT offers MFMT, which dates the file.
+    pub mfmt: bool,
+    /// Uploads are read a megabyte at a time, with a pause after each (#2927).
+    pub pauses: bool,
+    /// Uploads lose their first block, and end as if nothing was wrong.
+    pub loses_data: bool,
 }
 
 /// A running server.
@@ -156,6 +173,8 @@ struct Conn<'a> {
     user: Option<String>,
     signed_in: bool,
     rename_from: Option<PathBuf>,
+    /// The folder CWD went to, as the client named it.
+    cwd: String,
 }
 
 fn connection(
@@ -173,6 +192,7 @@ fn connection(
         user: None,
         signed_in: false,
         rename_from: None,
+        cwd: String::new(),
     };
     match options.hostile {
         Some(Hostile::HugeReply) => {
@@ -230,11 +250,8 @@ impl Conn<'_> {
 
     /// What the client sent as a name, as text.
     fn decode(&self, bytes: &[u8]) -> String {
-        if self.options.gbk {
-            encoding_rs::GBK
-                .decode_without_bom_handling(bytes)
-                .0
-                .into_owned()
+        if let Some(encoding) = self.options.encoding {
+            encoding.decode_without_bom_handling(bytes).0.into_owned()
         } else {
             String::from_utf8_lossy(bytes).into_owned()
         }
@@ -242,16 +259,21 @@ impl Conn<'_> {
 
     /// A name as the client is to read it.
     fn wire_name(&self, name: &str) -> Vec<u8> {
-        if self.options.gbk {
-            encoding_rs::GBK.encode(name).0.into_owned()
+        if let Some(encoding) = self.options.encoding {
+            encoding.encode(name).0.into_owned()
         } else {
             name.as_bytes().to_vec()
         }
     }
 
-    /// The file a path of the server is.
+    /// The file a path of the server is; a relative one is in the folder CWD went to.
     fn local(&self, path: &str) -> PathBuf {
-        let mut parts: Vec<&str> = path
+        let full = if path.starts_with('/') {
+            path.to_owned()
+        } else {
+            format!("{}/{path}", self.cwd)
+        };
+        let mut parts: Vec<&str> = full
             .split('/')
             .filter(|part| !part.is_empty() && *part != "..")
             .collect();
@@ -383,12 +405,24 @@ impl Conn<'_> {
             return Ok(());
         }
         let mut buf = [0u8; 4096];
+        if self.options.loses_data {
+            data.read_exact(&mut buf)?;
+        }
+        let mut before_pause = 1 << 20;
         // Written as it arrives, so an upload cut off leaves what came.
         while let Ok(n) = data.read(&mut buf) {
             if n == 0 {
                 break;
             }
             file.write_all(&buf[..n])?;
+            if self.options.pauses {
+                if n >= before_pause {
+                    std::thread::sleep(Duration::from_millis(350));
+                    before_pause = 1 << 20;
+                } else {
+                    before_pause -= n;
+                }
+            }
         }
         self.say("226 Transfer complete")
     }
@@ -425,23 +459,31 @@ impl Conn<'_> {
                 if self.options.format == ListFormat::Mlsd {
                     text.push_str(" MLST type*;size*;modify*;\r\n");
                 }
-                if !self.options.gbk {
+                if self.options.encoding.is_none() {
                     text.push_str(" UTF8\r\n");
+                } else if self.options.encoding == Some(encoding_rs::GBK) {
+                    text.push_str(" GBK\r\n");
                 }
                 if self.options.mdtm.is_some() {
                     text.push_str(" MDTM\r\n");
                 }
+                if self.options.mfmt {
+                    text.push_str(" MFMT\r\n");
+                }
                 text.push_str(" SIZE\r\n211 End");
                 self.say(&text)?;
             }
-            "OPTS" if !self.options.gbk && name.eq_ignore_ascii_case("UTF8 ON") => {
+            "OPTS" if self.options.encoding.is_none() && name.eq_ignore_ascii_case("UTF8 ON") => {
                 self.say("200 UTF8 set to on")?;
             }
             "OPTS" => self.say("501 Option not understood.")?,
             "TYPE" => self.say("200 Switching mode")?,
             "NOOP" => self.say("200 NOOP ok")?,
             "PWD" => self.say("257 \"/\" is the current directory")?,
-            "CWD" if path.is_dir() => self.say("250 Directory changed")?,
+            "CWD" if path.is_dir() => {
+                self.cwd = name;
+                self.say("250 Directory changed")?;
+            }
             "CWD" => self.say("550 Failed to change directory.")?,
             "EPSV" if self.options.no_epsv => self.say("500 Unknown command.")?,
             "EPSV" => {
@@ -475,11 +517,26 @@ impl Conn<'_> {
             "MLSD" if self.options.format != ListFormat::Mlsd => {
                 self.say("500 Unknown command.")?;
             }
-            "LIST" | "MLSD" if path.is_dir() => {
-                let body = self.listing(&path, name.trim_matches('/').is_empty());
+            "LIST" | "MLSD" if !name.is_empty() && self.options.list_self && path.is_dir() => {
+                let own = name.rsplit('/').next().unwrap_or_default().to_owned();
+                let body = self.line(&own, 'd', 0);
                 self.send_data(&body)?;
             }
-            "LIST" | "MLSD" => self.say("550 Failed to open directory.")?,
+            "LIST" | "MLSD" => {
+                let name = if name.is_empty() {
+                    self.cwd.as_str()
+                } else {
+                    name
+                };
+                let (dir, is_root) = (self.local(name), name.trim_matches('/').is_empty());
+                if dir.is_dir() {
+                    let body = self.listing(&dir, is_root);
+                    self.send_data(&body)?;
+                } else {
+                    self.say("550 Failed to open directory.")?;
+                }
+            }
+            "MFMT" if self.options.mfmt => self.mfmt(name)?,
             "RETR" => match std::fs::read(&path) {
                 Ok(bytes) if path.is_file() => self.send_data(&bytes)?,
                 _ => {
@@ -518,6 +575,9 @@ impl Conn<'_> {
                 _ => self.say("550 Rename failed.")?,
             },
             "SIZE" if self.options.no_size => self.say("502 Command not implemented.")?,
+            "SIZE" if self.options.size_bare_only && name.contains('/') => {
+                self.say("550 No directory traversal allowed in SIZE param")?;
+            }
             "SIZE" if path.is_file() => {
                 let size = std::fs::metadata(&path)?.len();
                 self.say(&format!("213 {size}"))?;
@@ -533,6 +593,19 @@ impl Conn<'_> {
             _ => self.say("502 Command not implemented.")?,
         }
         Ok(())
+    }
+
+    /// Answers `MFMT <YYYYMMDDHHMMSS> <path>`.
+    fn mfmt(&mut self, arg: &str) -> std::io::Result<()> {
+        let dated = arg.split_once(' ').and_then(|(stamp, name)| {
+            let civil = jiff::civil::DateTime::strptime("%Y%m%d%H%M%S", stamp).ok()?;
+            let at = civil.to_zoned(jiff::tz::TimeZone::UTC).ok()?.timestamp();
+            arke_core::fs::set_modified(&self.local(name), at.into()).ok()
+        });
+        match dated {
+            Some(()) => self.say(&format!("213 Modify={arg}")),
+            None => self.say("550 Could not set the time."),
+        }
     }
 
     /// Answers MLST.

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! "Open folders in Arke": Arke stands in for the system's file manager, so folders other
 //! programs open (and their "Show in folder") show in Arke.
 //!

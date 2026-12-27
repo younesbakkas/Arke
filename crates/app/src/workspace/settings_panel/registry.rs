@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Every Settings row as data: the page and group it is on, where in the group, how its value is
 //! compared with the default and put back, and extra words the search finds it by. The pages are
 //! drawn from this table in its order (`draw_page`), the "modified" bar and the resets read and
@@ -14,11 +18,11 @@ use rust_i18n::t;
 
 use super::rows::{self, group_with, needs};
 use super::{
-    Page, SettingsPanel, about, appearance, arrangement, context_menu, files, general, reset,
-    search, search_page, shortcuts, sorting, startup, tabs_sidebar,
+    Page, SettingsPanel, about, appearance, arrangement, context_menu, files, general,
+    own_commands, reset, search, search_page, shortcuts, sorting, startup, tabs_sidebar,
 };
 use crate::assets::Icon;
-use crate::settings::{HomePart, Settings};
+use crate::settings::{HomePart, NewTabAction, Settings, StartLocation};
 use crate::theme;
 
 use GroupId as G;
@@ -138,6 +142,7 @@ pub(super) enum GroupId {
     Network,
     Ranking,
     Menu,
+    OwnCommands,
     OpenWith,
     Keys,
     IntegrationNote,
@@ -303,6 +308,7 @@ pub(super) static GROUPS: &[GroupDef] = &[
         Some("settings.search_ranking"),
     ),
     GroupDef::boxed(GroupId::Menu, PageId::ContextMenu, None),
+    GroupDef::bare(GroupId::OwnCommands, PageId::ContextMenu),
     GroupDef::bare(GroupId::OpenWith, PageId::ContextMenu),
     GroupDef::bare(GroupId::Keys, PageId::Shortcuts),
     GroupDef::bare(GroupId::IntegrationNote, PageId::Integration),
@@ -584,7 +590,7 @@ pub(super) static ROWS: &[Row] = &[
         appearance::dark_style,
     )
     .sub()
-    .words(&["dark gray", "black"])
+    .words(&["dark gray", "pure black", "oled"])
     .holds(plain!(dark_shade, |s| label_of(
         &appearance::dark_style_options(),
         &s.dark_shade
@@ -648,6 +654,17 @@ pub(super) static ROWS: &[Row] = &[
         },
     })),
     Row::new(
+        (P::Appearance, G::Colors, 70),
+        "file-icons",
+        "settings.file_icons",
+        appearance::file_icons,
+    )
+    .words(&["icon theme", "folder icons", "explorer icons", "app icons"])
+    .holds(plain!(file_icons, |s| label_of(
+        &appearance::file_icons_options(),
+        &s.file_icons
+    ))),
+    Row::new(
         (P::Appearance, G::Type, 10),
         "font",
         "settings.font",
@@ -658,6 +675,33 @@ pub(super) static ROWS: &[Row] = &[
     } else {
         Cow::Owned(s.font.clone())
     })),
+    Row::new(
+        (P::Appearance, G::Type, 11),
+        "font-weight",
+        "settings.font_weight",
+        appearance::font_weight,
+    )
+    .sub()
+    .when(appearance::has_text_weights)
+    .words(&["bold", "semibold", "light", "thickness"])
+    .holds(plain!(font_weight, |s| Cow::Owned(
+        s.font_weight.to_string()
+    ))),
+    Row::new(
+        (P::Appearance, G::Type, 12),
+        "text-size",
+        "settings.text_size",
+        appearance::text_size,
+    )
+    .sub()
+    .words(&["font size", "bigger text", "larger"])
+    .holds(plain!(text_size, |s| s.text_size.map_or_else(
+        || t!(
+            "settings.text_size_system",
+            percent = theme::system_text_size_pct()
+        ),
+        |pct| Cow::Owned(format!("{pct}%"))
+    ))),
     Row::new(
         (P::Appearance, G::Type, 20),
         "ui-scale",
@@ -743,6 +787,25 @@ pub(super) static ROWS: &[Row] = &[
     .words(&["settings.network_thumbnails_words"])
     .holds(on_off!(network_thumbnails)),
     Row::new(
+        (P::Browsing, G::Shown, 65),
+        "status-marks",
+        "settings.status_marks",
+        files::status_marks,
+    )
+    .words(&[
+        "git",
+        "svn",
+        "tortoise",
+        "version control",
+        "overlay",
+        "badge",
+        "google drive",
+    ])
+    .holds(on_off!(status_marks)),
+    Row::new((P::Browsing, G::Shown, 67), "tags", "tag.list", files::tags)
+        .words(&["label", "bookmark", "color", "tag.turn_off"])
+        .holds(on_off!(tags_on)),
+    Row::new(
         (P::Browsing, G::Shown, 70),
         "folder-sizes",
         "settings.folder_sizes",
@@ -765,6 +828,21 @@ pub(super) static ROWS: &[Row] = &[
     .when(|p| p.s.single_click)
     .sub()
     .holds(on_off!(point_to_select)),
+    Row::new(
+        (P::Browsing, G::Clicking, 25),
+        "archives-as-folders",
+        "settings.archives_as_folders",
+        files::archives_as_folders,
+    )
+    .words(&[
+        "zip",
+        "rar",
+        "7z",
+        "winrar",
+        "double click",
+        "default program",
+    ])
+    .holds(on_off!(archives_as_folders)),
     Row::new(
         (P::Browsing, G::Clicking, 30),
         "show-checkboxes",
@@ -1029,6 +1107,15 @@ pub(super) static ROWS: &[Row] = &[
         &s.new_tab
     ))),
     Row::new(
+        (P::TabsWindows, G::Tabs, 31),
+        "new-tab-folder",
+        "settings.folder_to_open",
+        tabs_sidebar::new_tab_folder,
+    )
+    .sub()
+    // Belongs to the row above, which is what differs from the default and is put back.
+    .when(|p| p.s.new_tab == NewTabAction::Folder),
+    Row::new(
         (P::TabsWindows, G::Tabs, 40),
         "last-tab",
         "settings.last_tab",
@@ -1049,6 +1136,14 @@ pub(super) static ROWS: &[Row] = &[
         &startup::start_options(s.home_on()),
         &startup::start_shown(s)
     ))),
+    Row::new(
+        (P::TabsWindows, G::Windows, 11),
+        "start-folder",
+        "settings.folder_to_open",
+        startup::start_folder,
+    )
+    .sub()
+    .when(|p| p.s.start_location == StartLocation::Folder),
     Row::new(
         (P::TabsWindows, G::Windows, 20),
         "single-window",
@@ -1318,6 +1413,14 @@ pub(super) static ROWS: &[Row] = &[
         context_menu::customize,
     )
     .words(&["order", "separator", "hide", "reorder", "icons"])
+    .holds(Holds::UserData),
+    Row::new(
+        (P::ContextMenu, G::OwnCommands, 10),
+        "own-commands",
+        "owncmd.title",
+        own_commands::draw,
+    )
+    .words(&["script", "program", "run", "arguments", "command line"])
     .holds(Holds::UserData),
     Row::new(
         (P::ContextMenu, G::OpenWith, 10),

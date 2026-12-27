@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The folder's own items in the drop menu: what its drag-and-drop handlers add, as File Explorer
 //! adds them to the menu of a drop with the right button (an archiver's "Extract here", a link
 //! tool's "Drop as hardlink").

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Arke's COM class for programs running as administrator (#451, #629): the machine-wide
 //! registration (`arke_core::folder_handler::machine`) for every copy the installer didn't install
 //! for all users, written with administrator approval.

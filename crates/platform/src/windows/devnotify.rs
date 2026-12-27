@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Lets drives be ejected, locked or dismounted from outside Arke (the taskbar's "Safely Remove
 //! Hardware", another app, VeraCrypt, chkdsk) while Arke has folders on them open.
 //!
@@ -13,8 +17,9 @@
 //! (`crates/app/src/drive_check.rs`, #1782).
 //!
 //! The same window is registered for the shell's folder rename notices (`SHCNE_RENAMEFOLDER`), so
-//! a tab can follow its folder, or one above it, to the new name (#690). Nothing is
-//! delivered for ordinary file changes, and nothing is polled.
+//! a tab can follow its folder, or one above it, to the new name (#690), and for those of deleted
+//! folders (`SHCNE_RMDIR`), so a tab in one leaves it (#2605). Nothing is delivered for ordinary
+//! file changes, and nothing is polled.
 //!
 //! The shell's media notice (`SHCNE_MEDIAINSERTED`) comes the same way: a BitLocker stick that is
 //! plugged in arrives locked, and unlocking it (by itself, with auto-unlock on) sends no device
@@ -22,6 +27,11 @@
 //!
 //! So do the notices that icons or file types changed (`SHCNE_ASSOCCHANGED`, `SHCNE_UPDATEIMAGE`):
 //! a program that gives a folder an icon sends one, and nothing else need tell (#2364).
+//!
+//! Network drives come and go with the broadcast about their letter, like any other, and the shell
+//! tells of them as well (`SHCNE_DRIVEADD`, `SHCNE_DRIVEREMOVED`). Neither says that Windows forgot
+//! a drive that wasn't connected, or remembers one from now on, so the registry key it keeps them
+//! in is watched too (#1972); and Arke itself tells when it reconnected one ([`tell_changed`]).
 //!
 //! The same window hears when a phone or other portable device is plugged in or pulled out
 //! (`GUID_DEVINTERFACE_WPD`), so This PC lists it (#292).
@@ -34,6 +44,7 @@ use crate::DriveEvent;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use arke_core::wide;
@@ -45,9 +56,10 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    SHCNE_ASSOCCHANGED, SHCNE_MEDIAINSERTED, SHCNE_RENAMEFOLDER, SHCNE_UPDATEIMAGE,
-    SHCNRF_NewDelivery, SHCNRF_ShellLevel, SHChangeNotification_Lock, SHChangeNotification_Unlock,
-    SHChangeNotifyEntry, SHChangeNotifyRegister, SHGetPathFromIDListW,
+    SHCNE_ASSOCCHANGED, SHCNE_DRIVEADD, SHCNE_DRIVEREMOVED, SHCNE_MEDIAINSERTED,
+    SHCNE_RENAMEFOLDER, SHCNE_RMDIR, SHCNE_UPDATEIMAGE, SHCNRF_NewDelivery, SHCNRF_ShellLevel,
+    SHChangeNotification_Lock, SHChangeNotification_Unlock, SHChangeNotifyEntry,
+    SHChangeNotifyRegister, SHGetPathFromIDListW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DBT_CUSTOMEVENT, DBT_DEVICEARRIVAL, DBT_DEVICEQUERYREMOVE,
@@ -446,6 +458,19 @@ fn path_of(pidl: *const ITEMIDLIST) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsString::from_wide(&buf[..len])))
 }
 
+/// What a rename notice means: a folder that went into a drive's Recycle Bin was deleted, and no
+/// tab should follow it there.
+fn moved(from: PathBuf, to: PathBuf) -> DriveEvent {
+    let in_bin = to
+        .components()
+        .any(|part| part.as_os_str().eq_ignore_ascii_case("$Recycle.Bin"));
+    if in_bin {
+        DriveEvent::FolderGone(from)
+    } else {
+        DriveEvent::Renamed { from, to }
+    }
+}
+
 /// A drive can be read now that its media came or was unlocked: its removal notices are asked for,
 /// which a locked drive refused when it arrived, and the drive list is read again.
 fn on_media_inserted(drive: &Path) {
@@ -482,22 +507,33 @@ fn on_shell_notice(wparam: WPARAM, lparam: LPARAM) {
     if lock.is_invalid() {
         return;
     }
-    // An association notice is also marked as an interrupt (`SHCNE_INTERRUPT`) when one caused it.
-    let icons = SHCNE_ASSOCCHANGED.0 | SHCNE_UPDATEIMAGE.0;
-    if event.cast_unsigned() & icons != 0 {
-        // It names no item (or only a place in Windows' own icon list).
+    let tell = |what: DriveEvent| {
         WATCHER.with(|cell| {
             if let Ok(watcher) = cell.try_borrow()
                 && let Some(watcher) = watcher.as_ref()
             {
-                let _ = watcher.events.send(DriveEvent::Icons);
+                let _ = watcher.events.send(what);
             }
         });
+    };
+    // An association notice is also marked as an interrupt (`SHCNE_INTERRUPT`) when one caused it.
+    let icons = SHCNE_ASSOCCHANGED.0 | SHCNE_UPDATEIMAGE.0;
+    let drives = SHCNE_DRIVEADD.0 | SHCNE_DRIVEREMOVED.0;
+    if event.cast_unsigned() & icons != 0 {
+        // It names no item (or only a place in Windows' own icon list).
+        tell(DriveEvent::Icons);
+    } else if event.cast_unsigned() & drives != 0 {
+        tell(DriveEvent::MayHaveChanged);
     } else if !pidls.is_null() && event.cast_unsigned() == SHCNE_MEDIAINSERTED.0 {
         // SAFETY: every notice carries two lists, valid while it is locked; for this one the
         // first is the drive.
         if let Some(drive) = path_of(unsafe { *pidls }) {
             on_media_inserted(&drive);
+        }
+    } else if !pidls.is_null() && event.cast_unsigned() == SHCNE_RMDIR.0 {
+        // SAFETY: as above; for this one the first is the folder that was deleted.
+        if let Some(folder) = path_of(unsafe { *pidls }) {
+            tell(DriveEvent::FolderGone(folder));
         }
     } else if !pidls.is_null() {
         // SAFETY: a rename notice carries two lists, the old item and the new one, valid while
@@ -509,13 +545,7 @@ fn on_shell_notice(wparam: WPARAM, lparam: LPARAM) {
         let new = unsafe { *second };
         let (from, to) = (path_of(old), path_of(new));
         if let (Some(from), Some(to)) = (from, to) {
-            WATCHER.with(|cell| {
-                if let Ok(watcher) = cell.try_borrow()
-                    && let Some(watcher) = watcher.as_ref()
-                {
-                    let _ = watcher.events.send(DriveEvent::Renamed { from, to });
-                }
-            });
+            tell(moved(from, to));
         }
     }
     // SAFETY: the lock taken above.
@@ -562,9 +592,40 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
+/// Where [`tell_changed`] sends: the channel [`start`] returned the other end of.
+static TELL: OnceLock<flume::Sender<DriveEvent>> = OnceLock::new();
+
+/// Tells the app that the drives changed, for what Arke itself did to one. Does nothing before
+/// [`start`]. From any thread.
+pub(crate) fn tell_changed() {
+    if let Some(events) = TELL.get() {
+        let _ = events.send(DriveEvent::Changed);
+    }
+}
+
+/// The keys to watch for the mapped drives Windows remembers: theirs, else (while nothing was ever
+/// mapped) the one it would appear in, without all that is below that.
+fn remembered_drive_keys() -> [super::reg_watch::Watched; 2] {
+    [
+        (super::net::REMEMBERED_DRIVES.to_owned(), true),
+        (String::new(), false),
+    ]
+}
+
+/// Hears when Windows remembers or forgets a mapped drive, or its share changes: rare, and by hand.
+fn watch_remembered_drives() -> Option<super::reg_watch::RegistryWatch> {
+    super::reg_watch::RegistryWatch::start(
+        "drive-memory",
+        remembered_drive_keys().into(),
+        tell_changed,
+    )
+}
+
 /// Starts the device notification thread. Drive events arrive on the returned channel.
 pub fn start() -> flume::Receiver<DriveEvent> {
     let (tx, rx) = flume::unbounded();
+    // Started once; a second channel would hear the window but not Arke's own doings.
+    let _ = TELL.set(tx.clone());
     crate::spawn_thread("device-notify", move || {
         if let Err(err) = run(tx) {
             log::warn!("removal notices unavailable: {err}");
@@ -635,7 +696,8 @@ fn run(events: flume::Sender<DriveEvent>) -> windows::core::Result<()> {
         log::info!("portable devices: no plug-in notices: {err}");
     }
     WATCHER.set(Some(watcher));
-    // Folder renames, media and icons anywhere (a null list is the desktop, so everything under it).
+    // Folders renamed or deleted, drives, media and icons anywhere (a null list is the desktop, so
+    // everything under it).
     let everywhere = SHChangeNotifyEntry {
         pidl: std::ptr::null_mut(),
         fRecursive: true.into(),
@@ -647,7 +709,10 @@ fn run(events: flume::Sender<DriveEvent>) -> windows::core::Result<()> {
             hwnd,
             SHCNRF_ShellLevel | SHCNRF_NewDelivery,
             (SHCNE_RENAMEFOLDER.0
+                | SHCNE_RMDIR.0
                 | SHCNE_MEDIAINSERTED.0
+                | SHCNE_DRIVEADD.0
+                | SHCNE_DRIVEREMOVED.0
                 | SHCNE_ASSOCCHANGED.0
                 | SHCNE_UPDATEIMAGE.0)
                 .cast_signed(),
@@ -657,8 +722,10 @@ fn run(events: flume::Sender<DriveEvent>) -> windows::core::Result<()> {
         )
     };
     if id == 0 {
-        log::info!("folder renames, media and icons: no shell notices");
+        log::info!("folder renames, drives, media and icons: no shell notices");
     }
+    // Runs as long as this thread, which is the process.
+    let _remembered = watch_remembered_drives();
     let mut msg = MSG::default();
     // SAFETY: standard message loop for this thread's window.
     while unsafe { GetMessageW(&raw mut msg, None, 0, 0) }.as_bool() {
@@ -694,6 +761,22 @@ mod tests {
         );
         // Nothing more after the device is gone.
         assert_eq!(run(&[E::Removed, E::Mount]), (S::Gone, vec![Step::Forget]));
+    }
+
+    /// A folder that is moved into the Recycle Bin is deleted, not renamed.
+    #[test]
+    fn a_folder_moved_to_the_recycle_bin_is_gone() {
+        let from = PathBuf::from(r"C:\a\x");
+        let bin = PathBuf::from(r"C:\$RECYCLE.BIN\S-1-5-21\$RAB12CD");
+        assert_eq!(
+            moved(from.clone(), bin),
+            DriveEvent::FolderGone(from.clone())
+        );
+        let to = PathBuf::from(r"C:\a\y");
+        assert_eq!(
+            moved(from.clone(), to.clone()),
+            DriveEvent::Renamed { from, to }
+        );
     }
 
     #[test]
@@ -744,6 +827,16 @@ mod tests {
         assert_eq!(
             run(&[E::Unlock, E::QueryRemoveFailed, E::Mount]),
             (S::Open, vec![])
+        );
+    }
+
+    /// The key of the remembered drives isn't there before the first is mapped: then the one it
+    /// appears in is watched, without the whole of the user's registry below it.
+    #[test]
+    fn the_watch_starts_at_the_remembered_drives() {
+        assert_eq!(
+            remembered_drive_keys(),
+            [("Network".to_owned(), true), (String::new(), false)]
         );
     }
 

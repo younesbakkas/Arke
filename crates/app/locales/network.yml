@@ -20,6 +20,8 @@ net.login_title:
   it: Accedi alla cartella condivisa
   pl: Zaloguj się do folderu udostępnionego
   uk: Вхід до спільної папки
+  sk: Prihlásenie k zdieľanému priečinku
+  cs: Přihlášení ke sdílené složce
 net.login_intro:
   en: "Enter the user name and password for %{name}"
   zh-TW: "輸入 %{name} 的使用者名稱與密碼"
@@ -36,6 +38,8 @@ net.login_intro:
   it: Immetti nome utente e password per %{name}
   pl: "Wpisz nazwę użytkownika i hasło dla: %{name}"
   uk: Введіть ім’я користувача та пароль для %{name}
+  sk: "Zadajte používateľské meno a heslo pre: %{name}"
+  cs: "Zadejte uživatelské jméno a heslo pro: %{name}"
 net.login_ok:
   en: Sign in
   zh-TW: 登入
@@ -52,6 +56,8 @@ net.login_ok:
   it: Accedi
   pl: Zaloguj się
   uk: Увійти
+  sk: Prihlásiť sa
+  cs: Přihlásit se
 net.map_title:
   en: "Map network drive"
   zh-TW: "連線網路磁碟機"
@@ -68,6 +74,8 @@ net.map_title:
   it: Connetti disco di rete
   pl: Mapuj dysk sieciowy
   uk: Під’єднати мережевий диск
+  sk: Pripojiť sieťovú jednotku
+  cs: Připojit síťovou jednotku
 net.map_intro:
   en: "Add a shared folder, with its own drive letter or without one"
   zh-TW: "新增共用資料夾，可指派磁碟機代號，也可以不指派"
@@ -84,6 +92,8 @@ net.map_intro:
   it: Aggiungi una cartella condivisa, con una propria lettera di unità o senza
   pl: Dodaj folder udostępniony — z literą dysku lub bez niej
   uk: Додайте спільну папку з окремою літерою диска або без неї
+  sk: Pridajte zdieľaný priečinok s vlastným písmenom jednotky alebo bez neho
+  cs: Přidejte sdílenou složku s vlastním písmenem jednotky nebo bez něj
 net.no_letter:
   en: None
   zh-TW: 不指派
@@ -100,6 +110,8 @@ net.no_letter:
   pl: Brak
   vi: Không
   uk: Немає
+  sk: Žiadne
+  cs: Žádné
 # A shared folder kept as a network location, named like File Explorer names it (#1291).
 net.location_name:
   en: "%{share} on %{server}"
@@ -117,6 +129,8 @@ net.location_name:
   it: "%{share} su %{server}"
   pl: "%{share} na %{server}"
   uk: "%{share} на %{server}"
+  sk: "%{share} na %{server}"
+  cs: "%{share} na %{server}"
 net.map_ok:
   en: Connect
   zh-TW: 連線
@@ -133,6 +147,8 @@ net.map_ok:
   it: Connetti
   pl: Połącz
   uk: Підключитися
+  sk: Pripojiť
+  cs: Připojit
 net.folder:
   en: Folder
   zh-TW: 資料夾
@@ -149,6 +165,8 @@ net.folder:
   it: Cartella
   pl: Folder
   uk: Папка
+  sk: Priečinok
+  cs: Složka
 net.protocol:
   en: Connection type
   zh-TW: 連線類型
@@ -165,6 +183,8 @@ net.protocol:
   it: Tipo di connessione
   pl: Typ połączenia
   uk: Тип підключення
+  sk: Typ pripojenia
+  cs: Typ připojení
 net.letter:
   en: Drive letter
   zh-TW: 磁碟機代號
@@ -181,6 +201,8 @@ net.letter:
   it: Lettera dell’unità
   pl: Litera dysku
   uk: Літера диска
+  sk: Písmeno jednotky
+  cs: Písmeno jednotky
 net.user:
   en: User name
   zh-TW: 使用者名稱
@@ -197,6 +219,8 @@ net.user:
   it: Nome utente
   pl: Nazwa użytkownika
   uk: Ім’я користувача
+  sk: Používateľské meno
+  cs: Uživatelské jméno
 net.user_optional:
   en: User name (leave empty to use your Windows account)
   zh-TW: "使用者名稱（使用目前的 Windows 帳戶則留空）"
@@ -213,6 +237,8 @@ net.user_optional:
   it: Nome utente (lascia vuoto per usare il tuo account Windows)
   pl: Nazwa użytkownika (zostaw puste, aby użyć konta systemu Windows)
   uk: Ім’я користувача (залиште порожнім, щоб використати обліковий запис Windows)
+  sk: Používateľské meno (ak ho nevyplníte, použije sa účet Windows)
+  cs: Uživatelské jméno (nechte prázdné pro použití účtu Windows)
 net.user_hint:
   en: 'name, or DOMAIN\name'
   zh-TW: '名稱，或 網域\名稱'
@@ -229,6 +255,8 @@ net.user_hint:
   it: "nome oppure DOMINIO\\nome"
   pl: "nazwa lub DOMENA\\nazwa"
   uk: "ім’я або ДОМЕН\\ім’я"
+  sk: "meno alebo DOMÉNA\\meno"
+  cs: "jméno nebo DOMÉNA\\jméno"
 net.password:
   en: Password
   zh-TW: 密碼
@@ -245,6 +273,8 @@ net.password:
   it: Password
   pl: Hasło
   uk: Пароль
+  sk: Heslo
+  cs: Heslo
 net.remember:
   en: "Remember my credentials (kept by Windows)"
   zh-TW: "記住我的認證（由 Windows 保存）"
@@ -261,6 +291,8 @@ net.remember:
   it: Memorizza le mie credenziali (conservate da Windows)
   pl: Zapamiętaj moje poświadczenia (przechowuje je system Windows)
   uk: Запам’ятати мої облікові дані (зберігає Windows)
+  sk: Zapamätať moje poverenia (uchováva ich Windows)
+  cs: Zapamatovat si moje přihlašovací údaje (uchovává je Windows)
 net.need_folder:
   en: 'Enter a shared folder, like \\server\share'
   zh-TW: "請輸入共用資料夾，例如 \\\\server\\share"
@@ -277,6 +309,8 @@ net.need_folder:
   it: "Immetti una cartella condivisa, ad esempio \\\\server\\share"
   pl: "Wpisz folder udostępniony, np. \\\\serwer\\udział"
   uk: "Введіть спільну папку, наприклад \\\\server\\share"
+  sk: "Zadajte zdieľaný priečinok, napr. \\\\server\\zdieľanie"
+  cs: "Zadejte sdílenou složku, např. \\\\server\\sdílení"
 net.need_user:
   en: Enter a user name
   zh-TW: "請輸入使用者名稱"
@@ -293,6 +327,8 @@ net.need_user:
   it: Immetti un nome utente
   pl: Wpisz nazwę użytkownika
   uk: Введіть ім’я користувача
+  sk: Zadajte používateľské meno
+  cs: Zadejte uživatelské jméno
 net.failed:
   en: Couldn't connect
   zh-TW: 連線失敗
@@ -309,6 +345,8 @@ net.failed:
   it: Impossibile connettersi
   pl: Nie można nawiązać połączenia
   uk: Не вдалося підключитися
+  sk: Nepodarilo sa pripojiť
+  cs: Připojení se nezdařilo
 net.connecting:
   en: Connecting…
   zh-TW: 連線中…
@@ -325,6 +363,8 @@ net.connecting:
   it: Connessione in corso…
   pl: Łączenie…
   uk: Підключення…
+  sk: Pripája sa…
+  cs: Připojování…
 net.use_system:
   en: Use the Windows dialog…
   zh-TW: "改用 Windows 對話方塊…"
@@ -341,6 +381,8 @@ net.use_system:
   it: Usa la finestra di Windows…
   pl: Użyj okna dialogowego systemu Windows…
   uk: Використати діалогове вікно Windows…
+  sk: Použiť dialógové okno Windows…
+  cs: Použít dialogové okno Windows…
 net.bad_login:
   en: The user name or password is wrong
   zh-TW: "使用者名稱或密碼不正確"
@@ -357,6 +399,8 @@ net.bad_login:
   it: Il nome utente o la password non sono corretti
   pl: Nazwa użytkownika lub hasło jest nieprawidłowe
   uk: Неправильне ім’я користувача або пароль
+  sk: Používateľské meno alebo heslo je nesprávne
+  cs: Uživatelské jméno nebo heslo je nesprávné
 net.conflict:
   en: This server is already connected with another account. Disconnect that first.
   zh-TW: "已經用另一個帳戶連線到這台伺服器，請先中斷該連線再試一次"
@@ -373,6 +417,8 @@ net.conflict:
   it: Questo server è già connesso con un altro account. Disconnettilo prima.
   pl: Ten serwer jest już połączony z innym kontem. Najpierw się od niego rozłącz.
   uk: Цей сервер уже підключено з іншим обліковим записом. Спершу відключіть його.
+  sk: Tento server je už pripojený s iným účtom. Najprv ho odpojte.
+  cs: K tomuto serveru je již připojeno jiné konto. Nejprve se od něj odpojte.
 net.not_found:
   en: That shared folder can't be found
   zh-TW: 找不到這個共用資料夾
@@ -389,6 +435,8 @@ net.not_found:
   it: Impossibile trovare questa cartella condivisa
   pl: Nie można znaleźć tego folderu udostępnionego
   uk: Не вдалося знайти цю спільну папку
+  sk: Tento zdieľaný priečinok sa nenašiel
+  cs: Tuto sdílenou složku se nepodařilo najít
 net.letter_used:
   en: That drive letter is already in use
   zh-TW: "這個磁碟機代號已在使用中"
@@ -405,6 +453,8 @@ net.letter_used:
   it: Questa lettera di unità è già in uso
   pl: Ta litera dysku jest już używana
   uk: Ця літера диска вже використовується
+  sk: Toto písmeno jednotky sa už používa
+  cs: Toto písmeno jednotky se již používá
 net.disconnect_failed:
   en: "Couldn't disconnect %{name}: %{error}"
   zh-TW: "無法中斷 %{name} 的連線：%{error}"
@@ -421,6 +471,8 @@ net.disconnect_failed:
   it: "Impossibile disconnettere %{name}: %{error}"
   pl: "Nie można rozłączyć: %{name}: %{error}"
   uk: "Не вдалося відключити %{name}: %{error}"
+  sk: "Nepodarilo sa odpojiť %{name}: %{error}"
+  cs: "Odpojení se nezdařilo: %{name}: %{error}"
 net.add_title:
   en: Add network location
   zh-TW: 新增網路位置
@@ -437,6 +489,8 @@ net.add_title:
   it: Aggiungi posizione di rete
   pl: Dodaj lokalizację sieciową
   uk: Додати мережеве розташування
+  sk: Pridať sieťové umiestnenie
+  cs: Přidat síťové umístění
 net.proto_smb:
   en: Shared folder
   zh-TW: 共用資料夾
@@ -453,6 +507,8 @@ net.proto_smb:
   it: Cartella condivisa
   pl: Folder udostępniony
   uk: Спільна папка
+  sk: Zdieľaný priečinok
+  cs: Sdílená složka
 net.smb_unsupported:
   en: "Arke can't open SMB shares on this system yet. A share your system has mounted shows up under Network."
   zh-TW: "Arke 目前還不能在這個系統上開啟 SMB 共用。系統已掛載的共用會顯示在「網路」下。"
@@ -469,6 +525,8 @@ net.smb_unsupported:
   it: "Arke non può ancora aprire condivisioni SMB su questo sistema. Una condivisione montata dal sistema appare in «Rete»."
   pl: "Arke nie potrafi jeszcze otwierać udziałów SMB w tym systemie. Udział zamontowany przez system pojawia się w sekcji „Sieć”."
   uk: "Arke поки не може відкривати ресурси SMB у цій системі. Ресурс, змонтований системою, з’явиться в розділі «Мережа»."
+  sk: Arke zatiaľ nevie otvárať zdieľania SMB v tomto systéme. Zdieľanie pripojené systémom sa zobrazí v časti Sieť.
+  cs: Arke zatím neumí v tomto systému otevírat sdílení SMB. Sdílení připojené systémem se zobrazí v části Síť.
 net.proto_sftp:
   en: SFTP
   zh-TW: SFTP
@@ -485,6 +543,8 @@ net.proto_sftp:
   it: SFTP
   pl: SFTP
   uk: SFTP
+  sk: SFTP
+  cs: SFTP
 net.proto_dav:
   en: WebDAV
   zh-TW: WebDAV
@@ -501,6 +561,8 @@ net.proto_dav:
   it: WebDAV
   pl: WebDAV
   uk: WebDAV
+  sk: WebDAV
+  cs: WebDAV
 net.proto_ftp:
   en: FTP
   zh-TW: FTP
@@ -517,6 +579,8 @@ net.proto_ftp:
   it: FTP
   pl: FTP
   uk: FTP
+  sk: FTP
+  cs: FTP
 net.ftp_intro:
   en: Browse a server over FTP
   zh-TW: 透過 FTP 瀏覽伺服器
@@ -533,6 +597,8 @@ net.ftp_intro:
   it: Esplora un server tramite FTP
   pl: Przeglądaj serwer przez FTP
   uk: Перегляд сервера через FTP
+  sk: Prehliadať server cez FTP
+  cs: Procházet server přes FTP
 net.sftp_intro:
   en: Browse a server over SSH
   zh-TW: 透過 SSH 瀏覽伺服器
@@ -549,6 +615,8 @@ net.sftp_intro:
   it: Esplora un server tramite SSH
   pl: Przeglądaj serwer przez SSH
   uk: Перегляд сервера через SSH
+  sk: Prehliadať server cez SSH
+  cs: Procházet server přes SSH
 net.dav_intro:
   en: "Browse a WebDAV server over https (Nextcloud, NAS, ...)"
   zh-TW: "透過 https 瀏覽 WebDAV 伺服器（Nextcloud、NAS 等）"
@@ -565,6 +633,8 @@ net.dav_intro:
   it: Esplora un server WebDAV tramite https (Nextcloud, NAS, ...)
   pl: Przeglądaj serwer WebDAV przez https (Nextcloud, NAS itp.)
   uk: Перегляд сервера WebDAV через https (Nextcloud, NAS, ...)
+  sk: Prehliadať server WebDAV cez https (Nextcloud, NAS atď.)
+  cs: Procházet server WebDAV přes https (Nextcloud, NAS apod.)
 net.remote_login_title:
   en: Sign in to the server
   zh-TW: 登入伺服器
@@ -581,6 +651,8 @@ net.remote_login_title:
   it: Accedi al server
   pl: Zaloguj się do serwera
   uk: Вхід на сервер
+  sk: Prihlásenie k serveru
+  cs: Přihlášení k serveru
 net.host:
   en: Server
   zh-TW: 伺服器
@@ -597,6 +669,8 @@ net.host:
   it: Server
   pl: Serwer
   uk: Сервер
+  sk: Server
+  cs: Server
 net.host_hint:
   en: "nas.local, or a full URL"
   zh-TW: "nas.local，或完整網址"
@@ -613,6 +687,8 @@ net.host_hint:
   it: nas.local oppure un URL completo
   pl: nas.local lub pełny adres URL
   uk: nas.local або повна адреса
+  sk: nas.local alebo úplná adresa URL
+  cs: nas.local nebo úplná adresa URL
 net.port:
   en: Port
   zh-TW: 連接埠
@@ -629,6 +705,8 @@ net.port:
   it: Porta
   pl: Port
   uk: Порт
+  sk: Port
+  cs: Port
 net.remote_path:
   en: Folder on the server (optional)
   zh-TW: 伺服器上的資料夾（選填）
@@ -645,6 +723,8 @@ net.remote_path:
   it: Cartella sul server (facoltativo)
   pl: Folder na serwerze (opcjonalnie)
   uk: Папка на сервері (необов’язково)
+  sk: Priečinok na serveri (voliteľné)
+  cs: Složka na serveru (volitelné)
 net.user_dav:
   en: User name (optional)
   zh-TW: 使用者名稱（選填）
@@ -661,6 +741,8 @@ net.user_dav:
   it: Nome utente (facoltativo)
   pl: Nazwa użytkownika (opcjonalnie)
   uk: Ім’я користувача (необов’язково)
+  sk: Používateľské meno (voliteľné)
+  cs: Uživatelské jméno (volitelné)
 net.sign_in_with:
   en: Sign in with
   zh-TW: 登入方式
@@ -677,6 +759,8 @@ net.sign_in_with:
   it: Accedi con
   pl: Zaloguj się za pomocą
   uk: Спосіб входу
+  sk: Prihlásiť sa pomocou
+  cs: Přihlásit pomocí
 net.key_file:
   en: Key file
   zh-TW: 金鑰檔
@@ -693,6 +777,8 @@ net.key_file:
   it: File della chiave
   pl: Plik klucza
   uk: Файл ключа
+  sk: Súbor kľúča
+  cs: Soubor klíče
 net.passphrase:
   en: Key passphrase (if it has one)
   zh-TW: 金鑰密碼（如果有）
@@ -709,6 +795,8 @@ net.passphrase:
   it: Passphrase della chiave (se presente)
   pl: Hasło klucza (jeśli je ma)
   uk: Парольна фраза ключа (якщо є)
+  sk: Prístupová fráza kľúča (ak ju má)
+  cs: Heslo klíče (pokud je má)
 net.password_or_agent:
   en: Password (leave empty to use your SSH agent)
   zh-TW: 密碼（留空則使用 SSH 代理程式）
@@ -725,6 +813,8 @@ net.password_or_agent:
   it: Password (lascia vuoto per usare l’agente SSH)
   pl: Hasło (zostaw puste, aby użyć agenta SSH)
   uk: Пароль (залиште порожнім, щоб використати агент SSH)
+  sk: Heslo (ak ho nevyplníte, použije sa agent SSH)
+  cs: Heslo (nechte prázdné pro použití agenta SSH)
 net.need_host:
   en: Enter a server name or address
   zh-TW: 請輸入伺服器名稱或位址
@@ -741,6 +831,8 @@ net.need_host:
   it: Immetti il nome o l’indirizzo di un server
   pl: Wpisz nazwę lub adres serwera
   uk: Введіть ім’я або адресу сервера
+  sk: Zadajte názov alebo adresu servera
+  cs: Zadejte název nebo adresu serveru
 net.bad_address:
   en: Check the server name and port
   zh-TW: 請檢查伺服器名稱和連接埠
@@ -757,6 +849,8 @@ net.bad_address:
   it: Controlla il nome del server e la porta
   pl: Sprawdź nazwę serwera i port
   uk: Перевірте ім’я сервера та порт
+  sk: Skontrolujte názov servera a port
+  cs: Zkontrolujte název serveru a port
 net.need_key:
   en: Enter the path of your private key file
   zh-TW: 請輸入私密金鑰檔的路徑
@@ -773,6 +867,8 @@ net.need_key:
   it: Immetti il percorso del file della chiave privata
   pl: Wpisz ścieżkę do pliku klucza prywatnego
   uk: Введіть шлях до файлу приватного ключа
+  sk: Zadajte cestu k súboru súkromného kľúča
+  cs: Zadejte cestu k souboru soukromého klíče
 net.not_remembered:
   en: "Connected, but Windows did not save the credentials (error %{code})"
   zh-TW: "已連線，但 Windows 沒有儲存認證（錯誤 %{code}）"
@@ -789,6 +885,8 @@ net.not_remembered:
   it: Connesso, ma Windows non ha salvato le credenziali (errore %{code})
   pl: Połączono, ale system Windows nie zapisał poświadczeń (błąd %{code})
   uk: Підключено, але Windows не зберегла облікові дані (помилка %{code})
+  sk: Pripojené, ale Windows neuložil poverenia (chyba %{code})
+  cs: Připojeno, ale Windows neuložil přihlašovací údaje (chyba %{code})
 net.key_pick_title:
   en: Choose your private key file
   zh-TW: 選擇私密金鑰檔
@@ -805,6 +903,8 @@ net.key_pick_title:
   it: Scegli il file della chiave privata
   pl: Wybierz plik klucza prywatnego
   uk: Виберіть файл приватного ключа
+  sk: Vyberte súbor súkromného kľúča
+  cs: Vyberte soubor soukromého klíče
 net.key_pick_filter:
   en: All files
   zh-TW: 所有檔案
@@ -821,6 +921,8 @@ net.key_pick_filter:
   it: Tutti i file
   pl: Wszystkie pliki
   uk: Усі файли
+  sk: Všetky súbory
+  cs: Všechny soubory
 net.key_new_title:
   en: First connection to this server
   zh-TW: 第一次連線到這台伺服器
@@ -837,6 +939,8 @@ net.key_new_title:
   it: Prima connessione a questo server
   pl: Pierwsze połączenie z tym serwerem
   uk: Перше підключення до цього сервера
+  sk: Prvé pripojenie k tomuto serveru
+  cs: První připojení k tomuto serveru
 net.key_new_body:
   en: "Make sure the fingerprint below matches the server's (ask its admin if unsure)."
   zh-TW: 請確認下方的指紋與伺服器的一致（不確定就問管理員）。
@@ -853,6 +957,8 @@ net.key_new_body:
   it: Verifica che l’impronta digitale qui sotto corrisponda a quella del server (se hai dubbi, chiedi all’amministratore).
   pl: Upewnij się, że poniższy odcisk palca zgadza się z odciskiem serwera (w razie wątpliwości zapytaj administratora).
   uk: Переконайтеся, що наведений нижче відбиток збігається з відбитком сервера (якщо не впевнені, запитайте адміністратора).
+  sk: Uistite sa, že odtlačok nižšie zodpovedá odtlačku servera (ak si nie ste istí, opýtajte sa jeho správcu).
+  cs: Ujistěte se, že níže uvedený otisk odpovídá otisku serveru (v případě pochybností se zeptejte jeho správce).
 net.key_trust:
   en: Trust and connect
   zh-TW: 信任並連線
@@ -869,6 +975,8 @@ net.key_trust:
   it: Considera attendibile e connetti
   pl: Zaufaj i połącz
   uk: Довіряти й підключитися
+  sk: Dôverovať a pripojiť
+  cs: Důvěřovat a připojit
 net.key_changed_title:
   en: "Warning: the server's key has changed"
   zh-TW: 警告：伺服器的金鑰變了
@@ -885,6 +993,8 @@ net.key_changed_title:
   it: "Attenzione: la chiave del server è cambiata"
   pl: "Ostrzeżenie: klucz serwera został zmieniony"
   uk: "Попередження: ключ сервера змінився"
+  sk: "Upozornenie: kľúč servera sa zmenil"
+  cs: "Upozornění: klíč serveru se změnil"
 net.key_changed_body:
   en: "%{host} no longer has the key Arke saw before. Someone may be intercepting the connection. Only continue if you know the server was reinstalled or its key replaced."
   zh-TW: "%{host} 的金鑰和 Arke 先前看到的不同，可能有人在攔截連線。只有確定伺服器重灌或換過金鑰時才繼續。"
@@ -901,6 +1011,8 @@ net.key_changed_body:
   it: "%{host} non ha più la chiave vista in precedenza da Arke. Qualcuno potrebbe intercettare la connessione. Continua solo se sai che il server è stato reinstallato o che la sua chiave è stata sostituita."
   pl: Serwer %{host} nie ma już klucza, który Arke widział wcześniej. Ktoś może przechwytywać połączenie. Kontynuuj tylko wtedy, gdy wiesz, że serwer został zainstalowany ponownie lub jego klucz został wymieniony.
   uk: Сервер %{host} більше не має ключа, який Arke бачив раніше. Підключення могли перехопити. Продовжуйте, лише якщо знаєте, що сервер перевстановлено або його ключ замінено.
+  sk: Server %{host} už nemá kľúč, ktorý Arke videl predtým. Niekto môže zachytávať pripojenie. Pokračujte, iba ak viete, že server bol nainštalovaný znova alebo mu bol vymenený kľúč.
+  cs: Server %{host} už nemá klíč, který Arke viděl dříve. Připojení může někdo odposlouchávat. Pokračujte, pouze pokud víte, že byl server přeinstalován nebo že byl jeho klíč vyměněn.
 net.key_replace:
   en: Replace key and connect
   zh-TW: 取代金鑰並連線
@@ -917,6 +1029,8 @@ net.key_replace:
   it: Sostituisci la chiave e connetti
   pl: Zastąp klucz i połącz
   uk: Замінити ключ і підключитися
+  sk: Nahradiť kľúč a pripojiť
+  cs: Nahradit klíč a připojit
 net.insecure_title:
   en: This connection is not encrypted
   zh-TW: 這個連線沒有加密
@@ -933,6 +1047,8 @@ net.insecure_title:
   it: Questa connessione non è crittografata
   pl: To połączenie nie jest szyfrowane
   uk: Це підключення не зашифроване
+  sk: Toto pripojenie nie je šifrované
+  cs: Toto připojení není šifrované
 net.insecure_body:
   en: "The password would be sent as plain text. Anyone on the network could read it. Allow this only for a server on a network you trust."
   zh-TW: 密碼會以明文傳送，同一個網路上的人都有可能看到。只在你信任的網路上的伺服器才允許。
@@ -949,6 +1065,8 @@ net.insecure_body:
   it: La password verrebbe inviata come testo normale. Chiunque sulla rete potrebbe leggerla. Consenti solo per un server su una rete attendibile.
   pl: Hasło zostałoby wysłane jako zwykły tekst. Każdy w tej sieci mógłby je odczytać. Zezwalaj na to tylko dla serwera w zaufanej sieci.
   uk: Пароль буде надіслано відкритим текстом. Його може прочитати будь-хто в мережі. Дозволяйте це лише для сервера в мережі, якій ви довіряєте.
+  sk: Heslo by sa odoslalo ako obyčajný text. Mohol by ho prečítať ktokoľvek v sieti. Povoľte to iba pre server v dôveryhodnej sieti.
+  cs: Heslo by bylo odesláno jako prostý text. Mohl by si ho přečíst kdokoli v síti. Povolte to pouze pro server v důvěryhodné síti.
 net.insecure_ftp_body:
   en: "The password and the files would be sent as plain text. Anyone on the network could read them. Allow this only for a server on a network you trust."
   zh-TW: 密碼和檔案會以明文傳送，同一個網路上的人都有可能看到。只在你信任的網路上的伺服器才允許。
@@ -965,6 +1083,8 @@ net.insecure_ftp_body:
   it: La password e i file verrebbero inviati come testo normale. Chiunque sulla rete potrebbe leggerli. Consenti solo per un server su una rete attendibile.
   pl: Hasło i pliki zostałyby wysłane jako zwykły tekst. Każdy w tej sieci mógłby je odczytać. Zezwalaj na to tylko dla serwera w zaufanej sieci.
   uk: Пароль і файли буде надіслано відкритим текстом. Їх може прочитати будь-хто в мережі. Дозволяйте це лише для сервера в мережі, якій ви довіряєте.
+  sk: Heslo a súbory by sa odoslali ako obyčajný text. Mohol by ich prečítať ktokoľvek v sieti. Povoľte to iba pre server v dôveryhodnej sieti.
+  cs: Heslo i soubory by byly odeslány jako prostý text. Mohl by si je přečíst kdokoli v síti. Povolte to pouze pro server v důvěryhodné síti.
 redirect.title:
   en: "Get it from another server?"
   zh-TW: "要從另一台伺服器取得嗎？"
@@ -981,6 +1101,8 @@ redirect.title:
   it: Ottenerlo da un altro server?
   pl: Pobrać z innego serwera?
   uk: Отримати з іншого сервера?
+  sk: Získať z iného servera?
+  cs: Získat z jiného serveru?
 redirect.body:
   en: "The server sends “%{name}” on to %{host}. Arke goes there without your user name and password, and won't ask again for this location."
   zh-TW: "伺服器把「%{name}」轉到 %{host}。前往時不會帶上你的帳號密碼，這個位置之後不會再問。"
@@ -997,6 +1119,8 @@ redirect.body:
   it: Il server inoltra “%{name}” a %{host}. Arke vi accede senza il tuo nome utente e la tua password e non lo chiederà più per questa posizione.
   pl: "Serwer przekierowuje „%{name}” do: %{host}. Arke przejdzie tam bez Twojej nazwy użytkownika i hasła i nie zapyta ponownie o tę lokalizację."
   uk: Сервер перенаправляє «%{name}» на %{host}. Arke перейде туди без вашого імені користувача й пароля й не питатиме про це розташування знову.
+  sk: Server presmeruje „%{name}“ na %{host}. Arke tam prejde bez vášho používateľského mena a hesla a už sa na toto umiestnenie nespýta.
+  cs: Server přesměrovává „%{name}“ na %{host}. Arke tam přejde bez vašeho uživatelského jména a hesla a pro toto umístění se již nezeptá.
 redirect.sign_in_body:
   en: "This location sends Arke on to %{host}. Arke goes there without your user name and password, and won't ask again for this location."
   zh-TW: "這個位置把 Arke 轉到 %{host}。前往時不會帶上你的帳號密碼，這個位置之後不會再問。"
@@ -1013,6 +1137,8 @@ redirect.sign_in_body:
   it: Questa posizione indirizza Arke a %{host}. Arke vi accede senza il tuo nome utente e la tua password e non lo chiederà più per questa posizione.
   pl: "Ta lokalizacja przekierowuje Arke do: %{host}. Arke przejdzie tam bez Twojej nazwy użytkownika i hasła i nie zapyta ponownie o tę lokalizację."
   uk: Це розташування перенаправляє Arke на %{host}. Arke перейде туди без вашого імені користувача й пароля й не питатиме про це розташування знову.
+  sk: Toto umiestnenie presmeruje Arke na %{host}. Arke tam prejde bez vášho používateľského mena a hesla a už sa na toto umiestnenie nespýta.
+  cs: Toto umístění přesměrovává Arke na %{host}. Arke tam přejde bez vašeho uživatelského jména a hesla a pro toto umístění se již nezeptá.
 redirect.go:
   en: "Go there"
   zh-TW: "前往"
@@ -1029,6 +1155,44 @@ redirect.go:
   it: Vai
   pl: Przejdź tam
   uk: Перейти
+  sk: Prejsť tam
+  cs: Přejít tam
+net.old_key_title:
+  en: This server proves who it is in an outdated way
+  zh-TW: 這台伺服器用過時的方式證明身分
+  zh-CN: 此服务器用过时的方式证明身份
+  de: Dieser Server weist sich auf veraltete Weise aus
+  es: Este servidor se identifica de una forma obsoleta
+  pt-BR: Este servidor se identifica de uma forma desatualizada
+  ja: このサーバーは古い方式で身元を証明します
+  ru: Этот сервер подтверждает себя устаревшим способом
+  fr: Ce serveur prouve son identité d'une manière obsolète
+  ko: 이 서버는 오래된 방식으로 신원을 증명합니다
+  th: เซิร์ฟเวอร์นี้ยืนยันตัวตนด้วยวิธีที่ล้าสมัย
+  vi: Máy chủ này chứng minh danh tính theo cách đã lỗi thời
+  it: Questo server dimostra la propria identità in modo obsoleto
+  pl: Ten serwer potwierdza swoją tożsamość w przestarzały sposób
+  uk: Цей сервер підтверджує себе застарілим способом
+  sk: Tento server preukazuje svoju totožnosť zastaraným spôsobom
+  cs: Tento server prokazuje svou totožnost zastaralým způsobem
+net.old_key_body:
+  en: "It only signs with SHA-1 (ssh-rsa), which can be forged, so another computer could pass itself off as this server. Allow this only for a server on a network you trust."
+  zh-TW: 它只支援 SHA-1（ssh-rsa）簽章，這種簽章可能被偽造，別的電腦有機會冒充這台伺服器。只在你信任的網路上的伺服器才允許。
+  zh-CN: 它只支持 SHA-1（ssh-rsa）签名，这种签名可能被伪造，别的电脑有机会冒充此服务器。只在你信任的网络上的服务器才允许。
+  de: "Er signiert nur mit SHA-1 (ssh-rsa). Das lässt sich fälschen, sodass sich ein anderer Computer als dieser Server ausgeben könnte. Erlauben Sie dies nur für einen Server in einem Netzwerk, dem Sie vertrauen."
+  es: "Solo firma con SHA-1 (ssh-rsa), que se puede falsificar, así que otro equipo podría hacerse pasar por este servidor. Permítalo solo para un servidor de una red de confianza."
+  pt-BR: "Ele só assina com SHA-1 (ssh-rsa), que pode ser falsificado, então outro computador poderia se passar por este servidor. Permita isso somente para um servidor em uma rede em que você confia."
+  ja: SHA-1（ssh-rsa）の署名にしか対応していません。この署名は偽造できるため、別のコンピューターがこのサーバーになりすますおそれがあります。信頼できるネットワーク上のサーバーに対してのみ許可してください。
+  ru: "Он подписывает только с помощью SHA-1 (ssh-rsa). Такую подпись можно подделать, и другой компьютер сможет выдать себя за этот сервер. Разрешайте это только для сервера в сети, которой доверяете."
+  fr: "Il ne signe qu'avec SHA-1 (ssh-rsa), qui peut être falsifié : un autre ordinateur pourrait se faire passer pour ce serveur. Ne l'autorisez que pour un serveur sur un réseau de confiance."
+  ko: "SHA-1(ssh-rsa) 서명만 지원합니다. 이 서명은 위조될 수 있어 다른 컴퓨터가 이 서버인 것처럼 가장할 수 있습니다. 신뢰하는 네트워크의 서버에만 허용하세요."
+  th: "เซิร์ฟเวอร์นี้ลงลายเซ็นด้วย SHA-1 (ssh-rsa) เท่านั้น ซึ่งปลอมแปลงได้ คอมพิวเตอร์เครื่องอื่นจึงอาจแอบอ้างเป็นเซิร์ฟเวอร์นี้ อนุญาตเฉพาะเซิร์ฟเวอร์บนเครือข่ายที่คุณเชื่อถือ"
+  vi: "Máy chủ chỉ ký bằng SHA-1 (ssh-rsa), loại chữ ký có thể bị giả mạo, nên máy tính khác có thể mạo danh máy chủ này. Chỉ cho phép với máy chủ trên mạng mà bạn tin cậy."
+  it: "Firma solo con SHA-1 (ssh-rsa), che può essere falsificato: un altro computer potrebbe spacciarsi per questo server. Consentilo solo per un server su una rete attendibile."
+  pl: "Podpisuje tylko za pomocą SHA-1 (ssh-rsa), a taki podpis można sfałszować, więc inny komputer mógłby podszyć się pod ten serwer. Zezwalaj na to tylko dla serwera w sieci, której ufasz."
+  uk: "Він підписує лише за допомогою SHA-1 (ssh-rsa). Такий підпис можна підробити, тож інший комп'ютер зможе видати себе за цей сервер. Дозволяйте це лише для сервера в мережі, якій довіряєте."
+  sk: "Podpisuje len pomocou SHA-1 (ssh-rsa), čo sa dá sfalšovať, takže iný počítač by sa mohol vydávať za tento server. Povoľte to len pre server v sieti, ktorej dôverujete."
+  cs: "Podepisuje jen pomocí SHA-1 (ssh-rsa), což lze zfalšovat, takže jiný počítač by se mohl vydávat za tento server. Povolte to jen pro server v síti, které důvěřujete."
 net.insecure_allow:
   en: Allow for this location
   zh-TW: 允許這個位置
@@ -1045,3 +1209,5 @@ net.insecure_allow:
   it: Consenti per questa posizione
   pl: Zezwalaj dla tej lokalizacji
   uk: Дозволити для цього розташування
+  sk: Povoliť pre toto umiestnenie
+  cs: Povolit pro toto umístění

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Folders' localized names (#370) and custom icons (#274): what File Explorer shows for a folder
 //! whose `desktop.ini` names it, such as the user folder's Desktop, Documents and Downloads in a
 //! language other than English (`LocalizedResourceName=@%SystemRoot%\system32\shell32.dll,-21769`),

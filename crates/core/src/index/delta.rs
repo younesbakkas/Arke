@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The changes since the saved index was built, as an index of their own ([`Delta`]): the same
 //! columns as the saved one (nodes, sizes, times, attributes, a name pool with each name once),
 //! so a search scans it with the same code, at the same cost per item, and about 50 bytes an

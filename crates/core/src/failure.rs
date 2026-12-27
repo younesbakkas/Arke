@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Why a file operation failed on one item, in words the user can act on.
 //!
 //! Windows reports failures as Win32 error codes (`std::io::Error::raw_os_error`) or as HRESULTs

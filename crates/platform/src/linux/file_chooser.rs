@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The desktop's "Open" dialog, through the XDG desktop portal's `FileChooser`: the same dialog
 //! GNOME, KDE and the rest give every program, whatever toolkit it has.
 //!
@@ -23,6 +27,8 @@ const REQUEST: &str = "org.freedesktop.portal.Request";
 
 /// What the dialog asks for.
 pub struct Request<'a> {
+    /// A folder is asked for, not a file.
+    pub folders: bool,
     /// The dialog's title.
     pub title: &'a str,
     /// The name of the one file type filter ("Images").
@@ -105,8 +111,9 @@ fn options(
     options.insert("handle_token", Value::from(token.to_owned()));
     options.insert("multiple", Value::from(false));
     options.insert("modal", Value::from(true));
+    options.insert("directory", Value::from(request.folders));
     let globs = globs(request.patterns);
-    if !globs.is_empty() {
+    if !globs.is_empty() && !request.folders {
         let item = <(String, Vec<(u32, String)>) as Type>::SIGNATURE.clone();
         let mut filters = Array::new(&item);
         filters.append(Value::Structure(filter(request.filter_name, &globs)?))?;

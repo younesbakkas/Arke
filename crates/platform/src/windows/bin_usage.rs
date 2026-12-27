@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! How much each Recycle Bin holds, kept in memory for the fast Recycle Bin (#379).
 //!
 //! Windows' `SHQueryRecycleBinW` lists the whole bin and reads every `$I` record each time it is

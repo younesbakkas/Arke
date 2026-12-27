@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests for the column view's columns (`explorer/columns.rs`): sizing them (dragging a
 //! divider, the minimum width, fitting a column to its longest name, saving the widths), drops on
 //! the parent column, the drives at a drive root, and the parent column's live listing.
@@ -212,13 +216,13 @@ fn dragging_the_preview_edge_sizes_the_current_column(cx: &mut TestAppContext) {
     assert_eq!(saved(cx).current, Some(160));
 }
 
-/// Which of the current column's first `rows` rows show a tooltip (their whole name) when the
+/// Which of the current column's first `rows` rows say their whole name in the tip when the
 /// pointer rests on them.
-fn name_tips(cx: &mut VisualTestContext, rows: usize) -> Vec<bool> {
+fn name_tips(view: &Entity<Explorer>, cx: &mut VisualTestContext, rows: usize) -> Vec<bool> {
     let rest = |cx: &mut VisualTestContext, at: Point<Pixels>| {
         cx.simulate_mouse_move(at, None, Modifiers::none());
         cx.executor()
-            .advance_clock(std::time::Duration::from_millis(800));
+            .advance_clock(std::time::Duration::from_secs(1));
         for _ in 0..3 {
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
@@ -232,16 +236,19 @@ fn name_tips(cx: &mut VisualTestContext, rows: usize) -> Vec<bool> {
             let bounds = cx
                 .debug_bounds(row)
                 .unwrap_or_else(|| panic!("{row} should be drawn"));
-            // Off the rows first, into the column's blank part, so a tooltip shown is this row's.
+            // Off the rows first, into the column's blank part, so the tip shown is this row's.
             rest(cx, point(bounds.center().x, bounds.bottom() + px(200.)));
+            assert!(cx.debug_bounds("hover-tip").is_none());
             rest(cx, bounds.center());
-            cx.debug_bounds("tooltip-card").is_some()
+            assert!(cx.debug_bounds("hover-tip").is_some(), "{row}");
+            // The name, the type, the size.
+            view.update(cx, |v, _| v.hover_info_lines().unwrap().len() == 3)
         })
         .collect()
 }
 
 /// Double-clicking a divider fits its column to the longest name in it, between 160 and 600 px,
-/// and saves it. Names cut off before that get a tooltip with the whole name.
+/// and saves it. Names cut off before that have the whole name in the tip.
 #[gpui::test]
 #[cfg_attr(not(windows), ignore = "written with Windows paths")]
 fn double_clicking_a_divider_fits_the_column(cx: &mut TestAppContext) {
@@ -250,7 +257,11 @@ fn double_clicking_a_divider_fits_the_column(cx: &mut TestAppContext) {
         cx,
         vec![file("a.txt", 1), file(&format!("{longest}.txt"), 1)],
     );
-    assert_eq!(name_tips(cx, 2), [false, true], "only the cut-off name");
+    assert_eq!(
+        name_tips(&view, cx, 2),
+        [false, true],
+        "only the cut-off name"
+    );
 
     // Parent: the border, the margins beside the row (the list's inset on both sides), the row's
     // padding, the icon and its gap, the name, the folder arrow with its gap, and a little air.
@@ -291,7 +302,11 @@ fn a_fitted_column_shows_its_names_whole(cx: &mut TestAppContext) {
     drag_by(cx, grab, dx);
     release(cx, point(grab.x + dx, grab.y));
     assert_eq!(saved(cx).current, Some(160));
-    assert_eq!(name_tips(cx, 2), [true, false], "the long name sorts first");
+    assert_eq!(
+        name_tips(&view, cx, 2),
+        [true, false],
+        "the long name sorts first"
+    );
     let at = preview_edge(&view, cx);
     double_click(cx, at);
     // The row's chrome: the list's left inset (#448) plus 112 px of right padding, gutter, row
@@ -302,7 +317,7 @@ fn a_fitted_column_shows_its_names_whole(cx: &mut TestAppContext) {
         crate::prefs::view_column_width(ViewColumn::Current),
         Some(want)
     );
-    assert_eq!(name_tips(cx, 2), [false, false]);
+    assert_eq!(name_tips(&view, cx, 2), [false, false]);
 }
 
 /// Short names fit the column at its minimum.
@@ -1509,4 +1524,96 @@ fn leaving_the_column_view_drops_every_watch(cx: &mut TestAppContext) {
     wait_shell_in(cx, "the watches stopped", || {
         levels.iter().all(|dir| fs.watcher_count(dir) == 0)
     });
+}
+
+/// #2593: a right click on an item left of the current column opens that item's menu, whose
+/// commands act on it, and the folder shown stays.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn a_level_row_has_its_items_menu(cx: &mut TestAppContext) {
+    let (shell, view, _ws, cx) = drop_columns(cx);
+    let menu = |cx: &mut VisualTestContext, row: &str| {
+        super::side_menus::right_click(cx, row);
+        let labels = menu_labels(&view, cx).expect("the menu is open");
+        let delete = t!("menu.delete");
+        assert!(
+            labels.iter().any(|label| label.contains(&*delete)),
+            "the folder's menu: {labels:?}"
+        );
+    };
+    menu(cx, "parent-row-2");
+    run_command(&view, cx, MenuCommand::Copy);
+    wait_shell_in(cx, "copied", || shell.clipboard().is_some());
+    let copied = shell.clipboard().unwrap();
+    assert_eq!(copied.paths, [PathBuf::from(r"C:\m\b.txt")]);
+
+    menu(cx, "parent-row-0");
+    run_command(&view, cx, MenuCommand::Delete);
+    wait_shell_in(cx, "deleted", || !shell.ops().is_empty());
+    assert_eq!(
+        shell.ops(),
+        [FileOp::Delete {
+            paths: vec![PathBuf::from(r"C:\m\aaa")],
+            recycle: true,
+        }]
+    );
+    let here = view.update(cx, |v, _| v.current_path().map(Path::to_path_buf));
+    assert_eq!(here, Some(PathBuf::from(r"C:\m\one")));
+}
+
+/// #2593: Rename on such an item edits its name where it is.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn a_level_row_is_renamed_in_its_column(cx: &mut TestAppContext) {
+    let (shell, view, _ws, cx) = drop_columns(cx);
+    super::side_menus::right_click(cx, "parent-row-2");
+    run_command(&view, cx, MenuCommand::Rename);
+    redraw(cx);
+    let input = cx.debug_bounds("rename-box").expect("the name is edited");
+    let row = cx.debug_bounds("parent-row-2").expect("drawn");
+    assert!(row.contains(&input.center()), "{input:?} in {row:?}");
+    cx.simulate_input("c");
+    cx.simulate_keystrokes("enter");
+    wait_shell_in(cx, "renamed", || !shell.ops().is_empty());
+    assert_eq!(
+        shell.ops(),
+        [FileOp::Rename {
+            path: PathBuf::from(r"C:\m\b.txt"),
+            new_name: "c.txt".into(),
+        }]
+    );
+}
+
+/// #2593: the keyboard is for the folder clicked left of the current column, a level further up
+/// too, until something is selected in the current one.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn the_keyboard_is_for_the_level_row_clicked(cx: &mut TestAppContext) {
+    let (fs, shell, view, cx) = open_deep(cx);
+    fs.insert_dir(r"C:\a\b\c\other", vec![file("o.txt", 1)]);
+    let copied = |cx: &mut VisualTestContext, path: &str| {
+        cx.simulate_keystrokes("ctrl-c");
+        wait_shell_in(cx, path, || {
+            shell
+                .clipboard()
+                .is_some_and(|c| c.paths == [PathBuf::from(path)])
+        });
+    };
+    let other = centre(cx, "parent-row-1");
+    cx.simulate_click(other, Modifiers::none());
+    wait_until(cx, &view, "beside it", loaded(r"C:\a\b\c\other"));
+    redraw(cx);
+    copied(cx, r"C:\a\b\c\other");
+
+    // Up to a folder above: the one clicked, not the one it was left by.
+    bring_in(&view, cx, "ancestor-1-column");
+    let c = wait_drawn(cx, "ancestor-1-row-0").center();
+    cx.simulate_click(c, Modifiers::none());
+    wait_until(cx, &view, "above", loaded(r"C:\a\b\c"));
+    redraw(cx);
+    copied(cx, r"C:\a\b\c");
+
+    view.update(cx, |v, cx| v.select_index(0, cx));
+    redraw(cx);
+    copied(cx, r"C:\a\b\c\d");
 }

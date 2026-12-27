@@ -1509,6 +1509,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn last_key_down_repeated(&self) -> bool {
         false
     }
+    /// Arke: whether text handed over now was made by letting go of Alt after keys of the number
+    /// pad (Alt+0233 on Windows).
+    fn text_is_alt_code(&self) -> bool {
+        false
+    }
     fn start_window_move(&self) {}
     fn can_start_external_drag(&self) -> bool {
         false
@@ -1552,6 +1557,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         WindowControls::default()
     }
     fn set_client_inset(&self, _inset: Pixels) {}
+    /// Arke: see `Window::set_min_size`.
+    fn set_min_size(&self, _min: Size<Pixels>) {}
     fn set_client_corner_radii(&self, _radii: Corners<Pixels>) {}
     fn gpu_specs(&self) -> Option<GpuSpecs>;
 

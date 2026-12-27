@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The plain data the platform layer and the rest of Arke hand each other: file operations and
 //! their progress, undo records, Recycle Bin items, the system's context menu, failures and
 //! system errors. No behavior of its own beyond small helpers; the user-facing text for these
@@ -116,6 +120,11 @@ impl Access {
     /// Whether typing `typed` picks this key.
     pub fn matches(self, typed: char) -> bool {
         self.key.to_lowercase().eq(typed.to_lowercase())
+    }
+
+    /// Whether it can be `label`'s: a key read back from a file may be of another text.
+    pub fn fits(self, label: &str) -> bool {
+        (self.at).is_none_or(|at| at < label.len() && label.is_char_boundary(at))
     }
 }
 
@@ -1085,6 +1094,17 @@ pub struct DragImageRequest {
     pub badge: [u8; 3],
 }
 
+/// What a program or library says of itself. A text it doesn't have is empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProgramVersion {
+    /// The file's version, "10.0.26100.1".
+    pub version: String,
+    /// What it is, "Notepad".
+    pub description: String,
+    /// Who made it.
+    pub company: String,
+}
+
 /// What a Properties window shows that a folder listing does not have.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FileDetails {
@@ -1343,8 +1363,10 @@ pub struct CloudScan {
 }
 
 /// What a file dialog asks for (Settings' Browse buttons).
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PickRequest {
+    /// Asks for a folder; the filter says nothing then.
+    pub folders: bool,
     /// Dialog title.
     pub title: String,
     /// Name of the file type filter ("Images").

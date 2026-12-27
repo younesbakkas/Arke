@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The title row above the panes, and the first row of each pane.
 //!
 //! Title row: with tabs on top, back, forward and refresh on the left (with tabs on the side they
@@ -41,6 +45,7 @@ use rust_i18n::t;
 
 use super::layout::{self, SearchBox};
 use super::scope::Scope;
+use super::toolbar::ToolbarKeys;
 use super::{Explorer, ExplorerEvent, FocusFilter, GoUp};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
@@ -297,7 +302,7 @@ impl Explorer {
             return SearchBox::Typing;
         }
         SearchBox::Idle {
-            text: !self.query.is_empty() || self.search.mode || self.search.waiting.is_some(),
+            text: !self.query.is_empty() || self.searching() || self.search.waiting.is_some(),
         }
     }
 
@@ -665,7 +670,7 @@ impl Explorer {
                     .track_focus(&self.toolbar.focus)
                     .on_key_down(cx.listener(Self::toolbar_key))
                     .on_click(move |event, window, cx| {
-                        Self::toolbar_press(&this, event, window, cx);
+                        ToolbarKeys::press(&this, |pane| &pane.toolbar, event, window, cx);
                     })
             })
             .flex()
@@ -766,7 +771,7 @@ impl Explorer {
     pub(super) const fn search_held(&self) -> bool {
         !self.query.is_empty()
             || !self.filter_terms.is_empty()
-            || self.search.mode
+            || self.searching()
             || self.search.waiting.is_some()
     }
 

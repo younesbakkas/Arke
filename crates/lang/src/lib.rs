@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The languages Arke has texts in, in one list ([`LANGS`]).
 //!
 //! What the app, the platform layer, the tests and `cargo xtask i18n` each used to repeat about a
@@ -235,6 +239,26 @@ pub const LANGS: &[Lang] = &[
         code: "uk",
         native: "Українська",
         system: &["uk"],
+        system_scripts: &[],
+        keys: AccessKeys::InWord,
+        plural: Plural::OneOther,
+        text_locale: None,
+        readme: false,
+    },
+    Lang {
+        code: "sk",
+        native: "Slovenčina",
+        system: &["sk"],
+        system_scripts: &[],
+        keys: AccessKeys::InWord,
+        plural: Plural::OneOther,
+        text_locale: None,
+        readme: false,
+    },
+    Lang {
+        code: "cs",
+        native: "Čeština",
+        system: &["cs"],
         system_scripts: &[],
         keys: AccessKeys::InWord,
         plural: Plural::OneOther,

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What the list shows and in which order: sorting (inline, or in the background for large
 //! folders) and the filter box and search on top of it.
 
@@ -5,7 +9,6 @@ use rust_i18n::t;
 use std::path::Path;
 use std::sync::Arc;
 
-use arke_core::filter::filter_by_query;
 use arke_core::index_query::{Clock, Query};
 use arke_core::service::resort;
 use arke_core::{Entry, Gen, GroupKey, SortColumn, SortSpec};
@@ -25,22 +28,28 @@ use crate::text_input::{InputEvent, TextInput};
 const INLINE_SORT_MAX: usize = 1_000;
 
 /// What a sort needs besides the entries: folder sizes (by name) for a size sort, pictures' pixel
-/// counts (by name) for a Dimensions sort and lengths in milliseconds (by name) for a Length sort.
+/// counts (by name) for a Dimensions sort, lengths in milliseconds (by name) for a Length sort and
+/// bitrates (by name) for a Bitrate sort.
 #[derive(Default)]
 struct SortExtras {
     dir_sizes: Option<Arc<std::collections::HashMap<Arc<str>, u64>>>,
     pixels: Option<std::collections::HashMap<Arc<str>, u64>>,
     lengths: Option<std::collections::HashMap<Arc<str>, u64>>,
+    bitrates: Option<std::collections::HashMap<Arc<str>, u64>>,
 }
 
-/// The versions of what a sort used: folder sizes, system type names, picture sizes, lengths
+/// The versions of what a sort used: folder sizes, system type names, picture sizes, media details
 /// (`None` where unused).
 type SortRevs = (Option<u64>, Option<u32>, Option<u64>, Option<u64>);
 
 /// Returns a sorted copy. When sorting by size, `extras` supplies folder sizes; by Dimensions,
-/// pixel counts; by Length, lengths.
+/// pixel counts; by Length, lengths; by Bitrate, bitrates.
 fn sort_entries(entries: &[Entry], spec: SortSpec, extras: &SortExtras) -> Vec<Entry> {
-    if extras.dir_sizes.is_none() && extras.pixels.is_none() && extras.lengths.is_none() {
+    if extras.dir_sizes.is_none()
+        && extras.pixels.is_none()
+        && extras.lengths.is_none()
+        && extras.bitrates.is_none()
+    {
         return resort(entries, spec);
     }
     spec.sorted_with_extras(
@@ -48,6 +57,7 @@ fn sort_entries(entries: &[Entry], spec: SortSpec, extras: &SortExtras) -> Vec<E
         extras.dir_sizes.as_deref(),
         extras.pixels.as_ref(),
         extras.lengths.as_ref(),
+        extras.bitrates.as_ref(),
     )
 }
 
@@ -80,6 +90,10 @@ pub(super) fn sectioned_sort(
     let mut spec = sort;
     if grouping.folders_own {
         spec.mixed = false;
+    } else if grouping.cuts_folders_up(&sort) {
+        // Their group goes first, as when the list is grouped by another column than the sort's.
+        spec.mixed = false;
+        spec.always_first = true;
     }
     if let Some(column) = grouping.by.filter(|c| *c != sort.column) {
         spec.group = Some(GroupKey {
@@ -172,13 +186,13 @@ impl Explorer {
             .then(|| self.reads.sort_revision(model.generation, model.version))
             .flatten();
         let have_pixels = sorted_by(self.resort.pixels);
-        // The same for the lengths of the Length column (`explorer/length.rs`).
-        let want_lengths = self
-            .sort
-            .uses(SortColumn::Length)
+        // The same for what the Length and Bitrate columns read (`explorer/reads.rs`).
+        let by_length = self.sort.uses(SortColumn::Length);
+        let by_bitrate = self.sort.uses(SortColumn::Bitrate);
+        let want_media = (by_length || by_bitrate)
             .then(|| self.reads.sort_revision(model.generation, model.version))
             .flatten();
-        let have_lengths = sorted_by(self.resort.lengths);
+        let have_media = sorted_by(self.resort.media);
         let list_sort = self.list_sort();
         let key = (
             model.generation,
@@ -187,15 +201,15 @@ impl Explorer {
             want,
             want_type,
             want_pixels,
-            want_lengths,
+            want_media,
         );
         // Column and direction already match; only folder sizes (or type names, or picture sizes,
-        // or lengths) are out of date.
+        // or media details) are out of date.
         let only_sizes = model.sorted_by == list_sort;
         if (only_sizes
             && have == want
             && have_pixels == want_pixels
-            && have_lengths == want_lengths
+            && have_media == want_media
             && self.resort.type_names == want_type)
             || self.resort.inflight == Some(key)
         {
@@ -222,9 +236,14 @@ impl Explorer {
         let extras = SortExtras {
             dir_sizes: want.map(|_| self.folder_sizes.snapshot()),
             pixels: want_pixels.map(|_| self.reads.pixel_counts()),
-            lengths: want_lengths.map(|_| self.reads.millis()),
+            lengths: want_media
+                .filter(|_| by_length)
+                .map(|_| self.reads.millis()),
+            bitrates: want_media
+                .filter(|_| by_bitrate)
+                .map(|_| self.reads.bitrates()),
         };
-        let revs = (want, want_type, want_pixels, want_lengths);
+        let revs = (want, want_type, want_pixels, want_media);
         let (generation, version) = (model.generation, model.version);
         if only_sizes && model.entries.len() <= INLINE_SORT_MAX {
             // Small lists sort inline (under 1 ms) so a refresh doesn't briefly show name order.
@@ -260,12 +279,12 @@ impl Explorer {
     }
 
     /// Swaps in the sorted list. `revs` are the versions of what the sort used: folder sizes, system
-    /// type names, picture sizes and lengths (`None` if unused).
+    /// type names, picture sizes and media details (`None` if unused).
     fn apply_sorted(
         &mut self,
         sorted: Vec<Entry>,
         spec: SortSpec,
-        (sizes_rev, type_rev, pixels_rev, lengths_rev): SortRevs,
+        (sizes_rev, type_rev, pixels_rev, media_rev): SortRevs,
         cx: &mut Context<Self>,
     ) {
         let Some(model) = self.model.as_mut() else {
@@ -279,8 +298,8 @@ impl Explorer {
             // Same pictures, a new version of the listing: their sizes are all still known.
             self.reads.ordered(model.generation, model.version);
         }
-        self.resort.lengths = lengths_rev.map(|rev| (model.generation, model.version, rev));
-        if lengths_rev.is_some() {
+        self.resort.media = media_rev.map(|rev| (model.generation, model.version, rev));
+        if media_rev.is_some() {
             self.reads.ordered(model.generation, model.version);
         }
         self.ensure_filtered(cx);
@@ -347,7 +366,7 @@ impl Explorer {
             self.filter.clear();
             return;
         }
-        let (Some(model), Some(key)) = (&self.model, self.filter_key()) else {
+        let (Some(model), Some(key)) = (&self.model, self.filter_key(cx)) else {
             return;
         };
         if self.filter.result.as_ref().is_some_and(|f| f.key == key)
@@ -356,15 +375,16 @@ impl Explorer {
             return;
         }
         let entries = Arc::clone(&model.entries);
-        let query = Query::parse(&self.query, crate::platform::sys::clock());
+        let mut query = Query::parse(&self.query, crate::platform::sys::clock());
+        let among = self.tagged_here(&mut query, cx);
         if query.content_needle().is_some() {
-            self.start_content_filter(key, entries, query, cx);
+            self.start_content_filter(key, entries, query, among, cx);
             return;
         }
         self.filter.content = None;
         let similar = key.4;
         if entries.len() <= INLINE_FILTER_MAX {
-            let found = filter_by_query(&entries, &query, similar).unwrap_or_default();
+            let found = super::tagging::find(&entries, &query, among.as_ref(), similar);
             self.filter.result = Some(Filtered::new(key, &query, found));
             self.filter.inflight = None;
             self.filter.task = None;
@@ -376,13 +396,13 @@ impl Explorer {
             let (query, found) = cx
                 .background_executor()
                 .spawn(async move {
-                    let found = filter_by_query(&entries, &query, similar).unwrap_or_default();
+                    let found = super::tagging::find(&entries, &query, among.as_ref(), similar);
                     (query, found)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.filter.inflight = None;
-                if this.is_filtering() && this.filter_key().as_ref() == Some(&key) {
+                if this.is_filtering() && this.filter_key(cx).as_ref() == Some(&key) {
                     this.filter.result = Some(Filtered::new(key, &query, found));
                     this.drop_filtered_out();
                     this.resolve_cursor();
@@ -475,6 +495,8 @@ impl Explorer {
     }
 
     pub(super) fn on_query_changed(&mut self, cx: &mut Context<Self>) {
+        // Typed over a search that waited for its folder: this is the one now.
+        self.search.kept = None;
         // The first character: the scope chosen with the box empty starts searching (#795).
         if let Some(scope) = self.search.waiting
             && !self.nothing_to_search()
@@ -495,19 +517,27 @@ impl Explorer {
         cx.notify();
     }
 
-    /// Clears the filter text and leaves search mode.
+    /// Clears the filter text and leaves search mode. The shelf's list stays, whole again.
     pub(super) fn reset_filter(&mut self, cx: &mut Context<Self>) {
-        if !self.query.is_empty() {
+        let typed = !self.query.is_empty();
+        if typed {
             self.filter_input
                 .update(cx, |input, cx| input.set_text("", cx));
         }
         self.query.clear();
         self.filter_terms.clear();
+        self.search.kept = None;
         // A scope still waiting for the first character goes too, with its "Search in this
         // folder" root.
         if self.search.waiting.take().is_some() {
             self.search.within = None;
             self.refresh_placeholders(&rust_i18n::locale(), cx);
+        }
+        if self.shows_shelf() {
+            if typed {
+                self.update_search(cx);
+            }
+            return;
         }
         self.set_search_mode(false, cx);
         self.ensure_filtered(cx);

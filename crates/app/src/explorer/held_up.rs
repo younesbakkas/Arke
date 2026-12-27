@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! A folder that is slow to open says why, when its place knows ([`arke_core::fs::Fs::held_up`]):
 //! a phone whose driver is reading everything on it again says so in the status row, instead of
 //! only "Loading" for minutes and then an error. The tab can be left meanwhile, and leaving it

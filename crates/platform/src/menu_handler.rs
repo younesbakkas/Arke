@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Where the commands of the system's context menu come from, one source at a time (#129,
 //! #278): what Arke remembers of a pinned command and hands back to the platform to run it.
 //! The fields are Windows' (a registry key, a COM class); finding the sources that apply to

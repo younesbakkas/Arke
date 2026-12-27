@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Takes personal details out of text the user is about to share (Settings > About > Report a
 //! problem): the profile folder, the account and computer names, server names, and optionally the
 //! names of files and folders.
@@ -100,6 +104,7 @@ const KNOWN: &[&str] = &[
     "session.json",
     "settings.json",
     "shelf.json",
+    "tags.jsonl",
     "workspaces.json",
 ];
 

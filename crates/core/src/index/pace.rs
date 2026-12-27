@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! A walk's pace (#1992): each listing thread times its listings, and once the disk answers more
 //! than twice as slowly as it did at its quickest (something else is using it), it waits as long
 //! as the listing took before the next one, so the walk takes at most half of what the disk can

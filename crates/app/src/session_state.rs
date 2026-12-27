@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! How Arke was last used, apart from the settings: the folders visited lately, every open
 //! window's tabs and place, and where the Properties window was. Kept in `session.json` beside
 //! `settings.json` (in neither a settings export nor a backup: it holds this computer's paths).
@@ -24,6 +28,7 @@ use parking_lot::{Mutex, MutexGuard};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::json_store::{self, Parsed};
 use crate::settings::{
     NET_PLACES_MAX, PropertiesPlace, RECENT_MAX, RESTORED_WINDOWS_MAX, Session, SessionTab,
     SessionWindow, SettingsStore, WindowPlace,
@@ -40,6 +45,20 @@ pub(crate) const OLD_KEYS: [&str; 6] = [
     "window",
     "properties_window",
 ];
+
+/// Whether a `settings.json` (its contents) was written by a version before 0.14.2, which kept
+/// this state in it. A look for the keys in quotes, which spares reading the file a second time.
+pub(crate) fn in_old_settings(bytes: &[u8]) -> bool {
+    OLD_KEYS.iter().any(|key| {
+        let key = key.as_bytes();
+        bytes
+            .windows(key.len() + 2)
+            .any(|w| w[0] == b'"' && w[w.len() - 1] == b'"' && &w[1..w.len() - 1] == key)
+    })
+}
+
+/// How many times a drag is told of the shelf ([`SessionState::shelf_hints`]).
+pub(crate) const SHELF_HINTS_MAX: u8 = 3;
 
 /// What is kept of how Arke was last used.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -58,6 +77,9 @@ pub(crate) struct SessionState {
     pub(crate) window: Option<WindowPlace>,
     /// Where the last Properties window was, and its size.
     pub(crate) properties_window: Option<PropertiesPlace>,
+    /// How often a drag was told of the shelf (`workspace/shelf_hint.rs`); at
+    /// [`SHELF_HINTS_MAX`] it is told no more, which using the shelf makes it at once.
+    pub(crate) shelf_hints: u8,
     /// Keys this version doesn't know, such as a later version's: kept and written back as they
     /// were.
     #[serde(flatten)]
@@ -90,6 +112,7 @@ impl SessionState {
         take(&mut keys, "session_windows", &mut state.session_windows);
         take(&mut keys, "window", &mut state.window);
         take(&mut keys, "properties_window", &mut state.properties_window);
+        take(&mut keys, "shelf_hints", &mut state.shelf_hints);
         state.other = keys;
         state.drop_empty_places();
         state
@@ -125,15 +148,8 @@ impl SessionState {
     /// it has in place of this one's: a file that still has any was written by a version before
     /// this one, so after this state was last saved. Returns whether it had any.
     fn take_from_old_settings(&mut self, bytes: &[u8]) -> bool {
-        // Settings files of this version have none of the keys: a look for them in quotes spares
-        // reading the file a second time at every start.
-        let quoted = |key: &str| {
-            let key = key.as_bytes();
-            bytes
-                .windows(key.len() + 2)
-                .any(|w| w[0] == b'"' && w[w.len() - 1] == b'"' && &w[1..w.len() - 1] == key)
-        };
-        if !OLD_KEYS.iter().any(|key| quoted(key)) {
+        // Settings files of this version have none of the keys.
+        if !in_old_settings(bytes) {
             return false;
         }
         let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
@@ -181,6 +197,12 @@ impl SessionState {
         self.recent.insert(0, path.to_path_buf());
         self.recent.truncate(RECENT_MAX);
         true
+    }
+
+    /// Something was put on the shelf: whoever did it needs no telling of it. Returns whether that
+    /// changed anything.
+    pub(crate) fn shelf_used(&mut self) -> bool {
+        std::mem::replace(&mut self.shelf_hints, SHELF_HINTS_MAX) != SHELF_HINTS_MAX
     }
 
     /// Puts the share root of a network location that was opened first in the network list,
@@ -239,9 +261,20 @@ impl SessionState {
             .collect()
     }
 
+    /// Whether the window used last showed two folders beside each other when it was saved.
+    pub(crate) fn last_window_split(&self) -> bool {
+        let last = self
+            .session_windows
+            .iter()
+            .find(|w| w.first_folder().is_some());
+        last.is_some_and(|w| w.session.shows_two())
+    }
+
     /// The pinned tabs of the last session's windows, in order: they come back at every start,
     /// whatever the start location is, as in a browser (#298). A tab pinned in two windows on the
-    /// same folders comes back once, and none of them reopens Home over its folder.
+    /// same folders comes back once. One on Home or another page comes back on it: that is what was
+    /// pinned (#2604), as going elsewhere from a pinned tab opens a tab of its own. Settings, the
+    /// Recycle Bin and the shelf are open once in a window, whatever folder is under them.
     pub(crate) fn last_pinned_tabs(&self) -> Session {
         let mut tabs: Vec<SessionTab> = Vec::new();
         for tab in self
@@ -250,18 +283,17 @@ impl SessionState {
             .flat_map(|w| w.session.tabs.iter())
             .filter(|t| t.pinned)
         {
-            if !tabs.iter().any(|t| t.panes == tab.panes) {
-                tabs.push(SessionTab {
-                    home: false,
-                    page: None,
-                    ..tab.clone()
-                });
+            let same =
+                |t: &SessionTab| t.shows_same(tab) || (tab.page.is_some() && t.page == tab.page);
+            if !tabs.iter().any(same) {
+                tabs.push(tab.clone());
             }
         }
         Session {
             tabs,
             active: 0,
             workspace: None,
+            split: None,
             other: serde_json::Map::new(),
         }
     }
@@ -284,20 +316,15 @@ pub(crate) fn path_beside(settings: &Path) -> PathBuf {
     settings.with_file_name("session.json")
 }
 
-/// Writes `bytes` as the file at `path`, whole or not at all ([`arke_core::fs::replace_file`]).
-fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    arke_core::fs::replace_file(path, &path.with_extension("json.tmp"), bytes)
-}
-
 /// The state read at startup ([`read_at_start`]).
 pub(crate) struct Loaded {
     pub(crate) state: SessionState,
     /// What the file holds, as [`hash_of`] says of this version's writing of it; `None` without a
     /// file.
     written: Option<u64>,
+    /// The file holds a session that couldn't be read, nor copied aside: it is left as it is, and
+    /// this run's session isn't written.
+    leave_file: bool,
     /// The settings file had the state of a version before this one, which is in the session file
     /// now: the settings file is to be written again without it.
     pub(crate) moved_out_of_settings: bool,
@@ -309,9 +336,35 @@ pub(crate) struct Loaded {
 /// settings file can be written without it: the folders and tabs are in one file or the other at
 /// every moment, whatever stops Arke in between.
 pub(crate) fn read_at_start(path: &Path, settings: Option<&[u8]>) -> Loaded {
-    let read = std::fs::read(path)
-        .ok()
-        .and_then(|bytes| SessionState::parse(&bytes));
+    from_contents(path, json_store::bytes(path), settings)
+}
+
+/// [`read_at_start`] with what reading `session.json` gave ([`json_store::bytes`]): `None` without
+/// a file, an error for one that can't be read now. A broken one is copied aside
+/// (`json_store.rs`).
+pub(crate) fn from_contents(
+    path: &Path,
+    contents: std::io::Result<Option<Vec<u8>>>,
+    settings: Option<&[u8]>,
+) -> Loaded {
+    let (read, leave_file) = match contents {
+        Ok(bytes) => {
+            let read = json_store::understood(path, bytes.as_deref(), |bytes| {
+                SessionState::parse(bytes).map(|state| Parsed {
+                    value: Some(state),
+                    whole: true,
+                })
+            });
+            (read.value, read.uncopied)
+        }
+        Err(err) => {
+            log::warn!(
+                "the last session {} can't be read, and this one won't be saved: {err}",
+                path.display()
+            );
+            (None, true)
+        }
+    };
     // What the file holds counts as this version would write it: a file only laid out another way
     // isn't written again for that.
     let mut written = read
@@ -321,10 +374,10 @@ pub(crate) fn read_at_start(path: &Path, settings: Option<&[u8]>) -> Loaded {
     let mut state = read.unwrap_or_default();
     let taken = settings.is_some_and(|bytes| state.take_from_old_settings(bytes));
     let mut moved = false;
-    if taken {
+    if taken && !leave_file {
         match state
             .encode()
-            .map(|bytes| (write_file(path, &bytes), bytes))
+            .map(|bytes| (json_store::write_bytes(path, &bytes), bytes))
         {
             Ok((Ok(()), bytes)) => {
                 written = Some(hash_of(&bytes));
@@ -341,6 +394,7 @@ pub(crate) fn read_at_start(path: &Path, settings: Option<&[u8]>) -> Loaded {
     Loaded {
         state,
         written,
+        leave_file,
         moved_out_of_settings: moved,
     }
 }
@@ -356,7 +410,8 @@ struct Shared {
     /// Changed since it was last put into the file, or found the same as what the file holds.
     changed: AtomicBool,
     /// The file has been read: a write before then would replace the user's last session with
-    /// what this start has seen of one.
+    /// what this start has seen of one. Stays off when it never could be
+    /// ([`Loaded::leave_file`]).
     loaded: AtomicBool,
     /// What the file holds ([`hash_of`]); `None` when unknown. Held for each write, so writes go
     /// one after another and a newer state is never overwritten by an older one.
@@ -411,7 +466,10 @@ impl SessionKeeper {
     /// start (`remember_on`: whether they are remembered) put back in front.
     pub(crate) fn set_loaded(&self, loaded: Loaded, remember_on: bool) {
         let Loaded {
-            mut state, written, ..
+            mut state,
+            written,
+            leave_file,
+            ..
         } = loaded;
         let mut current = self.0.state.lock();
         let mut changed = false;
@@ -423,7 +481,7 @@ impl SessionKeeper {
         *self.0.written.lock() = written;
         // Only what this start added is new: what was read is in the file already.
         self.0.changed.store(changed, Ordering::Release);
-        self.0.loaded.store(true, Ordering::Release);
+        self.0.loaded.store(!leave_file, Ordering::Release);
     }
 
     /// Pretends the file was read, keeping the state as it is (tests use memory-only settings).
@@ -517,7 +575,7 @@ impl Shared {
         if *written == Some(hash) {
             return;
         }
-        match write_file(path, &bytes) {
+        match json_store::write_bytes(path, &bytes) {
             Ok(()) => {
                 *written = Some(hash);
                 self.writes.fetch_add(1, Ordering::AcqRel);
@@ -532,14 +590,18 @@ impl Shared {
 }
 
 /// Arke may not be used for a while, or may end without warning (no Arke window in front any
-/// more, a window closed, the system going to sleep): what changed of the last session and of the
-/// search history goes into their files, in the background, and the jump list gets the recent
-/// folders. The one place that saves them all; nothing is written when nothing changed.
+/// more, a window closed, the system going to sleep): what changed of the last session and of
+/// everything else with a file of its own (`json_store.rs`: the workspaces that keep up with their
+/// windows, the search history and the rest) goes into their files, in the background, and the
+/// jump list gets the recent folders. The one place that saves them all; nothing is written when
+/// nothing changed.
 pub(crate) fn save_soon(cx: &mut App) {
     if let Some(store) = SettingsStore::try_global(cx) {
-        store.read(cx).state.save_in_background();
+        let store = store.read(cx);
+        store.state.save_in_background();
+        store.read_again();
     }
-    crate::search_history::SearchHistory::save_changes(cx);
+    json_store::save_all(cx);
     crate::follow_settings::update_jump_list(cx);
 }
 
@@ -572,6 +634,7 @@ mod tests {
             home: false,
             page: None,
             expanded: Vec::new(),
+            searches: Vec::new(),
             other: serde_json::Map::new(),
         }
     }
@@ -723,6 +786,41 @@ mod tests {
         assert_eq!(
             read_at_start(&path, None).state.recent,
             [p(r"C:\new"), p(r"C:\old")]
+        );
+    }
+
+    /// A last session that is broken is copied aside before this one is written over it, and one
+    /// that can't be read at all is left alone: this session isn't written then.
+    #[test]
+    fn a_last_session_that_cant_be_read_is_never_lost() {
+        let (dir, _, path) = dir();
+        std::fs::write(&path, b"{ broken").unwrap();
+        let (keeper, _) = start(&path, None);
+        keeper.remember(Path::new(r"C:\new"), true);
+        keeper.save_blocking();
+        assert_eq!(keeper.writes(), 1);
+        let copies: Vec<PathBuf> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|p| p.to_string_lossy().contains("session.json.unreadable-"))
+            .collect();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(std::fs::read(&copies[0]).unwrap(), b"{ broken");
+
+        std::fs::write(&path, br#"{"recent": ["C:\\old"]}"#).unwrap();
+        let keeper = SessionKeeper::new(Some(path.clone()));
+        let held = Err(std::io::ErrorKind::PermissionDenied.into());
+        let old_settings = br#"{"recent": ["C:\\older"]}"#;
+        let loaded = from_contents(&path, held, Some(old_settings));
+        assert!(!loaded.moved_out_of_settings, "they stay where they are");
+        keeper.set_loaded(loaded, true);
+        keeper.remember(Path::new(r"C:\new"), true);
+        keeper.save_blocking();
+        assert_eq!(keeper.writes(), 0);
+        assert_eq!(
+            read_at_start(&path, None).state.recent,
+            [p(r"C:\old")],
+            "the file is as it was"
         );
     }
 

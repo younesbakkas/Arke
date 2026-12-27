@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The pane row's controls: the search box the top bar places, and the context bar's folder and
 //! selection actions, view switcher, Copy/Move to the other pane, what folds into "⋯", and the
 //! info text about the folder or selection.
@@ -14,14 +18,15 @@ use gpui::{
     Window, div, prelude::*, px, svg,
 };
 
+use super::super::drop_policy::Target as DropTarget;
 use super::super::enter::{into_zip, is_zip};
 use super::super::fold::{self, Info, RowLayout, RowParts, SelectionLayout, SelectionParts};
 use super::super::layout;
 use super::super::ops::DeletePermanently;
 use super::super::toolbar::ToolbarStop as _;
 use super::super::{
-    CopyFiles, CutFiles, DeleteFiles, DropPlace, Explorer, ExplorerEvent, NewFolder, OpenSelected,
-    PasteFiles, RenameFile, ViewColumns, ViewDetails, ViewMode,
+    Added, CopyFiles, CutFiles, DeleteFiles, DropPlace, Explorer, ExplorerEvent, NewFolder,
+    OpenSelected, PasteFiles, RenameFile, TakesDrops as _, ViewColumns, ViewDetails, ViewMode,
 };
 use super::Tone;
 use super::buttons::{vertical_divider, view_segment as segment};
@@ -34,11 +39,11 @@ use crate::workspace::TooltipBelowExt as _;
 
 /// Below this pane width context bar buttons show icons only
 fn compact_bar() -> gpui::Pixels {
-    crate::theme::scaled_px(860.)
+    crate::theme::width_for_text(860.)
 }
 /// Below this pane width "Copy to/Move to the other side" show icons only (split view)
 fn peer_labels_min() -> gpui::Pixels {
-    crate::theme::scaled_px(600.)
+    crate::theme::width_for_text(600.)
 }
 
 impl Explorer {
@@ -62,7 +67,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let focused = state == layout::SearchBox::Typing;
-        let active = !self.query.is_empty() || self.search.mode || self.search.waiting.is_some();
+        let active = !self.query.is_empty() || self.searching() || self.search.waiting.is_some();
         let collapsed = !in_path && width <= theme::h_ctl();
         // Not in use but holding text: it shows from its start and ends in "…"; the tooltip has
         // all of it.
@@ -184,6 +189,7 @@ impl Explorer {
             // what was asked for.
             .when(
                 focused
+                    && !self.shows_shelf()
                     && !self.panel.dismissed
                     && (self.query.is_empty() || self.panel.strip_open)
                     && !self.filter_input.read(cx).menu_open(),
@@ -236,13 +242,32 @@ impl Explorer {
     /// An archive that can't be changed takes nothing: the one being opened counts, as for paste,
     /// while the folder before it is still listed (its password may be asked for meanwhile).
     pub(crate) fn folder_buttons(&self) -> (bool, bool) {
-        let here = self.current_path();
-        let loaded = self.model.is_some() && !lists_shares(here) && !self.search.mode;
+        (
+            self.lists_a_folder() && self.can_paste_here(),
+            self.can_new_folder(),
+        )
+    }
+
+    /// A folder's own items are listed: not a server's share list, and not searched.
+    fn lists_a_folder(&self) -> bool {
+        self.model.is_some() && !lists_shares(self.current_path()) && !self.search.mode
+    }
+
+    /// Whether "New folder" is drawn, with or without a selection (#2385). Apart from paste, so
+    /// the selection's row doesn't ask the clipboard.
+    fn can_new_folder(&self) -> bool {
         let takes = self.device_allows_here().is_none_or(|allows| allows.create);
         let fixed = self
             .display_path()
             .is_some_and(|opening| self.fixed_archive(opening).is_some());
-        (loaded && self.can_paste_here(), loaded && !fixed && takes)
+        self.lists_a_folder() && !fixed && takes
+    }
+
+    /// With a selection, "New folder" is the first of the pane row's buttons to move into "⋯",
+    /// whose menu (the selection's) has to offer it then.
+    pub(in crate::explorer) fn new_folder_folded(&self, row: &RowLayout) -> bool {
+        row.selection.is_some_and(|selection| selection.hidden > 0)
+            && self.selection_order().first() == Some(&Act::NewFolder)
     }
 
     /// The folder listed is in an archive that can't be changed.
@@ -322,20 +347,10 @@ impl Explorer {
                 )),
                 // Regular button, not accent: new folder isn't common enough to be the loudest
                 // thing on screen.
-                Item::NewFolder if can_new => buttons.push(self.bar_item(
-                    Item::NewFolder,
-                    action_button(
-                        "new-folder",
-                        Icon::FolderPlus,
-                        t!("ctx.new_folder"),
-                        Tone::Normal,
-                        compact,
-                        cx.listener(|this, _: &ClickEvent, w, cx| {
-                            this.new_folder(&NewFolder, w, cx);
-                        }),
-                    ),
-                    cx,
-                )),
+                Item::NewFolder if can_new => {
+                    let button = new_folder_button(compact, cx);
+                    buttons.push(self.bar_item(Item::NewFolder, button, cx));
+                }
                 _ => {}
             }
         }
@@ -405,11 +420,23 @@ impl Explorer {
                     tools.push(self.bar_item(Item::Preview, preview, cx));
                 }
                 Item::Split if shown => {
+                    let pane = cx.entity().downgrade();
+                    let place = DropPlace::new(DropTarget::Split, Self::drop_tab(cx))
+                        .key("split-button")
+                        .on_add(move |added, _, cx| {
+                            if let Added::Beside(folders) = added {
+                                let _ = pane.update(cx, |_, cx| {
+                                    cx.emit(ExplorerEvent::OpenBeside { folders });
+                                });
+                            }
+                        });
                     let split = split_button(
-                        self.pane.split,
+                        self.pane.beside,
+                        place,
                         cx.listener(|_, _: &ClickEvent, _, cx| {
                             cx.emit(ExplorerEvent::ToggleSplit);
                         }),
+                        cx,
                     );
                     tools.push(self.bar_item(Item::Split, split, cx));
                 }
@@ -501,7 +528,8 @@ impl Explorer {
         }
     }
 
-    /// The selection's buttons in the pane row, drawn as `layout` says (see [`Self::row_layout`]).
+    /// The selection's buttons in the pane row, and "New folder" with them (#2385), drawn as
+    /// `layout` says (see [`Self::row_layout`]).
     /// How many are selected and their size are in the status row under the list (#528).
     pub(in crate::explorer) fn render_selection_actions(
         &self,
@@ -566,13 +594,16 @@ impl Explorer {
     }
 
     /// The selection's buttons in the order they move into "⋯" ([`hide_order`]): of items in an
-    /// archive that can't be changed, only the ones that leave it alone.
+    /// archive that can't be changed, only the ones that leave it alone. "New folder" acts on
+    /// the folder, so it has the folder's own condition.
     fn selection_acts(&self) -> impl Iterator<Item = Act> + use<> {
         let fixed = self.in_fixed_archive();
         let allows = self.device_allows_here();
+        let can_new = self.can_new_folder();
         hide_order(self.peer_target().is_some(), self.selection.len())
             .iter()
             .copied()
+            .filter(move |act| *act != Act::NewFolder || can_new)
             .filter(move |act| !fixed || !act.changes())
             .filter(move |act| allows.is_none_or(|allows| act.allowed_by(allows)))
     }
@@ -584,9 +615,9 @@ impl Explorer {
             .collect()
     }
 
-    /// One of the selection's regular buttons: Open, Cut, Copy, Rename or Delete. Next to Copy
-    /// to/Move to there are no Open, Cut, Copy and Rename buttons: Enter, Ctrl+X, Ctrl+C, F2 and
-    /// the context menu still work.
+    /// One of the selection row's regular buttons: New folder, Open, Cut, Copy, Rename or
+    /// Delete. Next to Copy to/Move to there are no Open, Cut, Copy and Rename buttons: Enter,
+    /// Ctrl+X, Ctrl+C, F2 and the context menu still work.
     #[expect(
         clippy::unused_self,
         reason = "called like the pane bar's other parts, on the pane"
@@ -595,6 +626,7 @@ impl Explorer {
         // Action buttons are always icon-only to keep the bar uncluttered.
         let compact = true;
         Some(match act {
+            Act::NewFolder => new_folder_button(compact, cx),
             Act::Open => action_button(
                 "sel-open",
                 Icon::ArrowRight,
@@ -969,8 +1001,8 @@ impl Explorer {
         arke_core::tree::parent(&entry.name).map(|parent| (model.path.join(parent), false))
     }
 
-    /// Item `ix` as a place to drop on, if it is a program, a batch script or a shortcut, which
-    /// opens files dropped on it (#458) unless the shortcut leads to a folder (#1786); `None` for
+    /// Item `ix` as a place to drop on, if it is a program, a shortcut or a script, which opens
+    /// files dropped on it (#458, #1268) unless the shortcut leads to a folder (#1786); `None` for
     /// any other item. Among search results only a shortcut to a folder takes any.
     pub(super) fn drop_program(&self, ix: usize, cx: &Context<Self>) -> Option<DropPlace> {
         if self.search.mode {
@@ -980,7 +1012,9 @@ impl Explorer {
         let model = self.model.as_ref()?;
         let view = self.view()?;
         let entry = view.get(ix)?;
-        (!entry.is_dir_like() && super::super::dnd::runs_dropped_files(&entry.name))
+        let takes_files = super::super::dnd::runs_dropped_files(&entry.name)
+            || crate::type_facts::TAKES_FILES.of(entry.extension());
+        (!entry.is_dir_like() && takes_files)
             .then(|| DropPlace::program(model.path.join(&*entry.name), Self::drop_tab(cx)))
     }
 
@@ -994,16 +1028,23 @@ impl Explorer {
     /// count and the like (`explorer/status_chip.rs`).
     pub(crate) fn info_parts(&self, cx: &App) -> Vec<String> {
         let mut parts: Vec<String> = Vec::new();
-        if self.search.global {
+        if self.search.global && !self.searches_tags() {
             return self.computer_info(cx);
         }
         if self.search.mode {
             if let Some(r) = &self.search.results {
+                if self.shows_shelf() && self.nothing_to_search() {
+                    return vec![tn!("info.items", r.matched as usize).into_owned()];
+                }
                 let mut s = tn!("info.matched", r.matched as usize).into_owned();
                 if r.matched as usize > MAX_HITS {
                     s.push_str(&t!("info.showing_first", count = format_count(MAX_HITS)));
                 }
                 parts.push(s);
+                if self.searches_tags() {
+                    // Nothing was looked through for them.
+                    return parts;
+                }
                 let scanned = if r.contents {
                     tn!("info.content_read", r.read as usize).into_owned()
                 } else {
@@ -1072,9 +1113,25 @@ fn peer_name(peer: &Path) -> String {
     arke_core::path::shown_name(peer)
 }
 
-/// The selection's buttons, as [`hide_order`] lists them.
+/// "New folder" in the pane row: the same button with and without a selection.
+fn new_folder_button(compact: bool, cx: &mut Context<Explorer>) -> AnyElement {
+    action_button(
+        "new-folder",
+        Icon::FolderPlus,
+        t!("ctx.new_folder"),
+        Tone::Normal,
+        compact,
+        cx.listener(|this, _: &ClickEvent, w, cx| {
+            this.new_folder(&NewFolder, w, cx);
+        }),
+    )
+    .into_any_element()
+}
+
+/// The selection row's buttons, as [`hide_order`] lists them.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Act {
+    NewFolder,
     Open,
     Rename,
     Cut,
@@ -1088,6 +1145,7 @@ impl Act {
     /// The item it is in the user's arrangement (`layout.rs`): Copy to and Move to are one.
     const fn item(self) -> Item {
         match self {
+            Self::NewFolder => Item::NewFolder,
             Self::Open => Item::Open,
             Self::Rename => Item::Rename,
             Self::Cut => Item::Cut,
@@ -1100,7 +1158,7 @@ impl Act {
     /// It changes the folder the items are in.
     const fn changes(self) -> bool {
         match self {
-            Self::Rename | Self::Cut | Self::MoveToPeer | Self::Delete => true,
+            Self::NewFolder | Self::Rename | Self::Cut | Self::MoveToPeer | Self::Delete => true,
             Self::Open | Self::Copy | Self::CopyToPeer => false,
         }
     }
@@ -1108,6 +1166,7 @@ impl Act {
     /// A device that allows `allows` where the items are lets it be done (#737).
     const fn allowed_by(self, allows: Access) -> bool {
         match self {
+            Self::NewFolder => allows.create,
             Self::Rename => allows.rename,
             Self::Cut | Self::MoveToPeer | Self::Delete => allows.delete,
             Self::Open | Self::Copy | Self::CopyToPeer => true,
@@ -1115,9 +1174,10 @@ impl Act {
     }
 
     /// The regular button an item of the arrangement is; `None` for Copy to/Move to (drawn
-    /// together) and the folder's buttons.
+    /// together) and Paste.
     const fn of(item: Item) -> Option<Self> {
         Some(match item {
+            Item::NewFolder => Self::NewFolder,
             Item::Open => Self::Open,
             Item::Rename => Self::Rename,
             Item::Cut => Self::Cut,
@@ -1128,15 +1188,28 @@ impl Act {
     }
 }
 
-/// The selection's buttons in the order they move into "⋯" as the pane row narrows (#528), the
-/// least used first: Open (Enter and a double click do it), Rename (F2), Cut, Copy, and Delete
-/// last. In split view Copy to/Move to the other side take the place of Open, Cut, Copy and
-/// Rename; Move to goes before Copy to, as Cut goes before Copy.
+/// The selection row's buttons in the order they move into "⋯" as the pane row narrows (#528):
+/// New folder before any of the selection's (#2385), then the least used first: Open (Enter and a
+/// double click do it), Rename (F2), Cut, Copy, and Delete last. In split view Copy to/Move to
+/// the other side take the place of Open, Cut, Copy and Rename; Move to goes before Copy to, as
+/// Cut goes before Copy.
 const fn hide_order(peer: bool, count: usize) -> &'static [Act] {
     match (peer, count) {
-        (true, _) => &[Act::MoveToPeer, Act::CopyToPeer, Act::Delete],
-        (false, 1) => &[Act::Open, Act::Rename, Act::Cut, Act::Copy, Act::Delete],
-        (false, _) => &[Act::Open, Act::Cut, Act::Copy, Act::Delete],
+        (true, _) => &[
+            Act::NewFolder,
+            Act::MoveToPeer,
+            Act::CopyToPeer,
+            Act::Delete,
+        ],
+        (false, 1) => &[
+            Act::NewFolder,
+            Act::Open,
+            Act::Rename,
+            Act::Cut,
+            Act::Copy,
+            Act::Delete,
+        ],
+        (false, _) => &[Act::NewFolder, Act::Open, Act::Cut, Act::Copy, Act::Delete],
     }
 }
 
@@ -1248,28 +1321,32 @@ fn preview_button(on: bool, cx: &mut Context<Explorer>) -> impl IntoElement + us
         .tooltip_below(tip)
 }
 
-/// Split / unsplit.
+/// Split / unsplit. Folders let go on it open side by side (`place`).
 fn split_button(
     split: bool,
+    place: DropPlace,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
 ) -> impl IntoElement {
     let label = if split {
         t!("ctx.split_off")
     } else {
         t!("ctx.split_on")
     };
+    let tip = crate::commands::with_key(&label, "toggle_split", cx);
     crate::components::Toggle::new(
         // Different ids per state so the old tooltip ("Split into two panes") doesn't linger
         // after the click.
         if split { "toggle-split-off" } else { "toggle-split" },
         Icon::Split,
-        label.clone(),
+        label,
         split,
     )
     .into_div()
     // One id in both states, so the keyboard stays on it.
     .toolbar_button("toggle-split", on_click)
-    .tooltip_below(label)
+    .drop_target(place)
+    .tooltip_below(tip)
 }
 
 /// Split view "Copy to/Move to the other side": thin accent outline naming the destination.
@@ -1286,6 +1363,7 @@ fn peer_button(
     let key = crate::commands::key_now(command, cx);
     div()
         .id(id)
+        .debug_selector(move || id.to_owned())
         .h(theme::h_ctl_sm())
         .px(theme::s_8())
         .flex()

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Where a WebDAV request goes when the server redirects it, for every platform's transport.
 //!
 //! A redirect within the same server (scheme, host and port) is followed with the request as it

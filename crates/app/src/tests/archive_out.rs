@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests: what comes out of an archive, with real archives in a real folder under %TEMP% and
 //! the service that reads them ([`arke_core::archive_service`]), as the app has it. The system is
 //! a [`FakeShell`], which must get copies on the disk and never a place in an archive.
@@ -219,9 +223,225 @@ fn the_shelf_copies_out_of_an_archive(cx: &mut TestAppContext) {
             );
         });
     });
-    view.update(cx, |v, cx| v.shelf_to_here(false, cx));
+    view.update(cx, |v, cx| whole_shelf_to_here(v, false, cx));
     wait_until_app(cx, &view, "copied", |_, cx| done(cx) == 1);
     assert_unpacked(&out);
+}
+
+/// Copies a file with its date, as the copy engine does and [`std::fs::copy`] doesn't everywhere.
+fn copy_dated(from: &Path, to: &Path) {
+    std::fs::copy(from, to).unwrap();
+    let modified = std::fs::metadata(from).unwrap().modified().unwrap();
+    let copy = std::fs::File::options().write(true).open(to).unwrap();
+    copy.set_modified(modified).unwrap();
+}
+
+/// Has the administrator's step copy what it is given, which it gets to do only with copies.
+/// Returns the sources it was given.
+fn copy_as_admin(world: &World) -> Arc<parking_lot::Mutex<Vec<PathBuf>>> {
+    world.shell.elevation.store(true, Ordering::Relaxed);
+    let copied = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&copied);
+    *world.shell.on_elevated.lock() = Some(Box::new(move |op| {
+        let FileOp::Copy { sources, dest } = op else {
+            panic!("only copies: {op:?}");
+        };
+        for source in sources {
+            // One of them may be a folder.
+            let files = if source.is_dir() {
+                vec![source.join("a.txt"), source.join("deep").join("b.txt")]
+            } else {
+                vec![source.clone()]
+            };
+            for file in files {
+                let to = dest.join(file.strip_prefix(source.parent().unwrap()).unwrap());
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                copy_dated(&file, &to);
+            }
+        }
+        seen.lock().extend(sources.iter().cloned());
+    }));
+    copied
+}
+
+/// The files in the zip [`PLAIN`] starts with.
+fn zipped(world: &World) -> Vec<String> {
+    let zip = std::fs::File::open(world.path(PLAIN[0])).unwrap();
+    let zip = zip::ZipArchive::new(zip).unwrap();
+    let mut names: Vec<String> = zip
+        .file_names()
+        .map(|name| name.unwrap().into_owned())
+        .filter(|name| !name.ends_with('/'))
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// Copying out into a folder only administrators may change asks before anything is taken out.
+/// After Continue the items are taken out as the user, into a folder of Arke's own that goes
+/// again, and only copied from there as administrator.
+#[gpui::test]
+fn copying_out_into_a_locked_folder_asks_first(cx: &mut TestAppContext) {
+    use crate::op_center::OpCenter;
+    let world = World::new();
+    let copied = copy_as_admin(&world);
+    let (_ws, view, cx) = world.window(cx, world.dir.path());
+    for (n, archive) in PLAIN.into_iter().enumerate() {
+        let root = world.root(archive);
+        go(&view, cx, &root);
+        let out = world.folder(&format!("locked-{n}"));
+        world.shell.locked_folders.lock().push((out.clone(), false));
+        let sources = ["docs", "note.txt"].map(|name| root.join(name)).to_vec();
+        view.update(cx, |v, cx| {
+            v.transfer_paths(sources, out.clone(), false, cx);
+        });
+        wait_until_app(cx, &view, "the card asks", |_, cx| {
+            OpCenter::jobs(cx)
+                .last()
+                .is_some_and(|job| job.admin.is_some())
+        });
+        let empty = std::fs::read_dir(&out).unwrap().next().is_none();
+        assert!(empty, "nothing was taken out yet");
+        assert_eq!(view.update(cx, |v, _| v.error.clone()), None);
+
+        let job = cx.update(|_, cx| OpCenter::jobs(cx).last().unwrap().id);
+        view.update(cx, |v, cx| v.continue_admin(job, cx));
+        wait_until_app(cx, &view, "copied", |_, cx| done(cx) == n + 1);
+        assert_unpacked(&out);
+        let staged = std::mem::take(&mut *copied.lock());
+        assert_eq!(staged.len(), 2);
+        for path in staged {
+            assert!(path.starts_with(world.remotes.cache_dir()), "{path:?}");
+            assert!(!path.exists(), "it is gone again: {path:?}");
+        }
+    }
+}
+
+/// A move out asks in the same way. A "no" leaves the zip as it is; after Continue the items are
+/// in place and gone from the zip, with nothing to undo.
+#[gpui::test]
+fn moving_out_into_a_locked_folder_asks_first(cx: &mut TestAppContext) {
+    use crate::op_center::{AdminPhase, OpCenter};
+    let world = World::new();
+    let copied = copy_as_admin(&world);
+    let (_ws, view, cx) = world.window(cx, world.dir.path());
+    let root = world.root(PLAIN[0]);
+    go(&view, cx, &root);
+    let out = world.folder("locked");
+    world.shell.locked_folders.lock().push((out.clone(), false));
+    let before = zipped(&world);
+    let sources = ["docs", "note.txt"].map(|name| root.join(name)).to_vec();
+    view.update(cx, |v, cx| {
+        v.transfer_paths(sources, out.clone(), true, cx);
+    });
+    let phase = |cx: &App| {
+        let jobs = OpCenter::jobs(cx);
+        jobs.last()
+            .and_then(|job| job.admin.as_ref().map(|ask| ask.phase))
+    };
+    wait_until_app(cx, &view, "the card asks", |_, cx| {
+        phase(cx) == Some(AdminPhase::Asking)
+    });
+    assert!(std::fs::read_dir(&out).unwrap().next().is_none());
+    assert_eq!(zipped(&world), before);
+
+    let job = cx.update(|_, cx| OpCenter::jobs(cx).last().unwrap().id);
+    world.shell.refuse_elevation.store(true, Ordering::Relaxed);
+    view.update(cx, |v, cx| v.continue_admin(job, cx));
+    wait_until_app(cx, &view, "answered no", |_, cx| {
+        phase(cx) == Some(AdminPhase::NotApproved)
+    });
+    assert_eq!(zipped(&world), before);
+
+    world.shell.refuse_elevation.store(false, Ordering::Relaxed);
+    view.update(cx, |v, cx| v.continue_admin(job, cx));
+    wait_until_app(cx, &view, "moved", |_, cx| done(cx) == 1);
+    assert_unpacked(&out);
+    assert_eq!(zipped(&world), ["page.pdf"]);
+    let undo = cx.update(|_, cx| OpCenter::jobs(cx).last().unwrap().undo);
+    assert_eq!(undo, None);
+    assert_eq!(view.update(cx, |v, _| v.error.clone()), None);
+    let staged = std::mem::take(&mut *copied.lock());
+    for path in staged {
+        assert!(!path.exists(), "it is gone again: {path:?}");
+    }
+}
+
+/// The administrator's step gets a file of the item's name, and only ever copies: for a move too,
+/// after which only what got there leaves the zip.
+#[test]
+fn only_copies_come_out_as_administrator() {
+    let world = World::new();
+    let system = world.system();
+    let out = world.folder("out");
+    let root = world.root(PLAIN[0]);
+    let source = root.join("note.txt");
+    let copy = SettledOp::unchecked(FileOp::Copy {
+        sources: vec![source.clone()],
+        dest: out.clone(),
+    });
+    let moving = SettledOp::unchecked(FileOp::Move {
+        sources: vec![source, root.join("page.pdf")],
+        dest: out.clone(),
+    });
+    let progress = Arc::default();
+    let result = system.file_op_elevated(&copy, None, &progress);
+    assert!(matches!(result, Ok(OpOutcome::Done)), "{result:?}");
+    let ran = world.shell.elevated.lock().pop().expect("it ran");
+    assert_eq!(ran.items[0].source.file_name().unwrap(), "note.txt");
+
+    // Told that all is done, with nothing there.
+    let before = zipped(&world);
+    let result = system.file_op_elevated(&moving, None, &progress);
+    assert!(matches!(result, Ok(OpOutcome::Done)), "{result:?}");
+    let ran = world.shell.elevated.lock().pop().expect("it ran");
+    assert!(matches!(ran.op, FileOp::Copy { .. }), "{:?}", ran.op);
+    assert_eq!(zipped(&world), before);
+
+    // One of the two gets there.
+    *world.shell.on_elevated.lock() = Some(Box::new(|op| {
+        let FileOp::Copy { sources, dest } = op else {
+            panic!("only copies: {op:?}");
+        };
+        copy_dated(&sources[0], &dest.join("note.txt"));
+    }));
+    let result = system.file_op_elevated(&moving, None, &progress);
+    assert!(matches!(result, Ok(OpOutcome::Done)), "{result:?}");
+    assert_eq!(
+        zipped(&world),
+        ["docs/a.txt", "docs/deep/b.txt", "page.pdf"]
+    );
+    assert_eq!(std::fs::read(out.join("note.txt")).unwrap(), b"hello");
+}
+
+/// A move out of a zip that can't be changed doesn't ask: it couldn't end as a move.
+#[test]
+fn a_move_out_of_a_read_only_zip_asks_for_nothing() {
+    let world = World::new();
+    world.shell.elevation.store(true, Ordering::Relaxed);
+    let system = world.system();
+    let out = world.folder("out");
+    world.shell.locked_folders.lock().push((out.clone(), false));
+    let moving = FileOp::Move {
+        sources: vec![world.root(PLAIN[0]).join("note.txt")],
+        dest: out.clone(),
+    };
+    let progress = Arc::default();
+    let zip = world.path(PLAIN[0]);
+    let writable = std::fs::metadata(&zip).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&zip, read_only).unwrap();
+    let (result, undo) = system.file_op_tracked(&moving, None, &progress);
+    std::fs::set_permissions(&zip, writable).unwrap();
+    assert!(matches!(result, Err(ShellError::Taken(_))), "{result:?}");
+    assert!(undo.is_none());
+    assert!(std::fs::read_dir(&out).unwrap().next().is_none());
+
+    // One that can be changed is refused for the folder, which is what asks.
+    let (result, _) = system.file_op_tracked(&moving, None, &progress);
+    assert!(matches!(result, Err(ShellError::Io(_))), "{result:?}");
+    assert!(std::fs::read_dir(&out).unwrap().next().is_none());
 }
 
 /// A file that has the name already is replaced only when the user chose that for this file, and a

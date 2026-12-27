@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Writing to phones and other portable devices through the remote shell (#737): copies and
 //! moves in, out and on the device, against a fake device that behaves as one does. A moved
 //! original goes only once its copy is whole, and what a device doesn't allow or has no room for

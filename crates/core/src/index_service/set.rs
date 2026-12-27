@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The index of a set of drives ([`IndexSet`]): an index service per drive, each with a saved
 //! file of its own (`index-drive-c.bin`), searched as one.
 //!
@@ -280,6 +284,21 @@ impl IndexSet {
             hits.extend(one?);
         }
         Some(best(hits, limit))
+    }
+
+    /// [`IndexService::count_until`] over every drive.
+    pub fn count_until(
+        &self,
+        input: &str,
+        clock: Clock,
+        names: NameMatch,
+        show_hidden: bool,
+        cancel: &AtomicBool,
+    ) -> Option<usize> {
+        self.parts()
+            .iter()
+            .map(|part| part.count_until(input, clock, names, show_hidden, cancel))
+            .sum()
     }
 
     /// [`IndexService::frecent_hits`] over every drive.

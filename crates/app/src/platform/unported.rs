@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Systems Arke isn't ported to yet: stand-ins with the names and signatures the facades give on
 //! Windows, so the app builds there and the shared code stays honest. Nothing here works; a port
 //! replaces this module with one of its own beside `windows.rs`.
@@ -47,6 +51,16 @@ impl VirtualDrop {
 
     /// Writes the files into `stage`.
     pub(crate) fn extract(self, _stage: &Path, _progress: &OpProgress) -> Extraction {
+        match self {}
+    }
+
+    /// Whether the files are written into `dest` itself.
+    pub(crate) fn goes_straight_in(&self, _dest: &Path) -> bool {
+        match *self {}
+    }
+
+    /// Writes the files straight into `dest`.
+    pub(crate) fn extract_into(self, _dest: &Path, _progress: &OpProgress) -> Extraction {
         match self {}
     }
 

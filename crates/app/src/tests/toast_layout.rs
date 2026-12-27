@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests for how a toast lays out its message and buttons: a message too long to sit beside
 //! its buttons gets the toast's whole width with the buttons on a line below, and a short notice
 //! keeps its buttons beside it on one line; a progress toast keeps its text on one line.

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Abstraction over the OS shell. The real implementation is in `platform/windows.rs`; tests use a fake.
 //!
 //! Methods that block or run third-party code (`load_places`, `open`) must be called off the UI thread.
@@ -5,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use arke_core::failure::FailReason;
 use rust_i18n::t;
@@ -21,6 +25,10 @@ pub(crate) use crate::platform::error::{EjectError, NetError, PlatformError};
 // What a drive's disc is (`platform/disc.rs`).
 pub(crate) use crate::platform::disc::DiscMedia;
 
+// Where a tagged item went (`platform/tag_mark.rs`, #312), and what is kept with it.
+pub(crate) use crate::platform::tag_mark::Whereabouts;
+pub(crate) use arke_core::tags::{FileId, Mark};
+
 // The file types under "New" (`platform/shell_new.rs`, #735).
 pub(crate) use crate::platform::shell_new::{NewFill, NewType, NewTypes};
 
@@ -33,9 +41,9 @@ pub(crate) use crate::platform::types::Holder;
 pub(crate) use crate::platform::types::{
     Access, BinAnswer, BinQuestion, ClipboardData, ClipboardFiles, CloudScan, CloudThumb,
     DragImage, DragImageRequest, DragOffers, FileDetails, FileOp, FolderVisit, Found, ItemFailure,
-    Landing, NetConnect, OpOutcome, OpProgress, OsError, PdfRender, PickRequest, Placed, PutBack,
-    RecycleIds, RecycledItem, Seen, SettledOp, ShellMenu, ShellMenuEntry, TypeApp, Undo,
-    VolumeInfo, WindowRef, tidy_separators,
+    Landing, NetConnect, OpOutcome, OpProgress, OsError, PdfRender, PickRequest, Placed,
+    ProgramVersion, PutBack, RecycleIds, RecycledItem, Seen, SettledOp, ShellMenu, ShellMenuEntry,
+    TypeApp, Undo, VolumeInfo, WindowRef, tidy_separators,
 };
 
 /// The system window GPUI draws `window` in, where the platform has one.
@@ -780,6 +788,11 @@ impl From<PlatformError> for ShellError {
             PlatformError::VirtualNone => {
                 std::io::Error::other(t!("ops.virtual_none").into_owned()).into()
             }
+            PlatformError::VirtualShort { got, size } => {
+                let [got, size] = [got, size].map(arke_core::format::format_size);
+                let message = t!("ops.virtual_short", got = got, size = size).into_owned();
+                std::io::Error::other(message).into()
+            }
             PlatformError::DropRefused => {
                 std::io::Error::other(t!("ops.drop_refused").into_owned()).into()
             }
@@ -840,7 +853,7 @@ pub(crate) enum CloudPin {
 }
 
 /// Known folder kind; picks the sidebar icon.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum KnownFolder {
     Profile,
     Desktop,
@@ -849,6 +862,18 @@ pub(crate) enum KnownFolder {
     Pictures,
     Music,
     Videos,
+}
+
+/// What an icon of the system's own is of ([`Shell::system_icon`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SystemIcon {
+    /// An ordinary folder.
+    Folder,
+    Known(KnownFolder),
+    /// Files with this extension (lowercase, no dot; empty for none).
+    Type(String),
+    /// The drive with this root.
+    Drive(PathBuf),
 }
 
 /// The operation that redoes `op` once its undo `undo` has run: it replays what actually completed
@@ -1087,6 +1112,36 @@ pub(crate) fn run_menu_verb(
 /// in, so it isn't run in the menu host ([`Shell::share`]).
 pub(crate) const SHARE_VERB: &str = "Windows.ModernShare";
 
+/// The verb of "Pin to Start" in the Windows menu. Windows turns it down from any program but File
+/// Explorer (#344), so its row adds the item to the Start menu's list of apps instead, where it can
+/// be pinned ([`Shell::add_to_start`], #1050).
+pub(crate) const PIN_TO_START_VERB: &str = "pintostartscreen";
+
+/// What became of a question to a program about its marks ([`Shell::marks_from`]).
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "only Windows has programs that mark files")
+)]
+pub(crate) enum MarksAnswer {
+    /// The mark of each item, in their order.
+    Marks(Vec<Option<Arc<gpui::RenderImage>>>),
+    /// It was asked and didn't answer in time: it is left alone this long.
+    Silent(Duration),
+    /// It wasn't asked: it is still left alone, for this long.
+    Waiting(Duration),
+    /// It is asked nothing more in this run.
+    Off,
+}
+
+/// A program that marks files with something of its own ([`Shell::mark_sources`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MarkSource {
+    /// What the program is called, "Google Drive".
+    pub(crate) name: gpui::SharedString,
+    /// Its marks are Git's or Subversion's, which Arke reads itself in a working copy.
+    pub(crate) versions: bool,
+}
+
 pub(crate) trait Shell: Send + Sync + 'static {
     /// Last access time and space on disk of an item. Reads attributes only: a cloud file that is
     /// not on this device is never downloaded. Background thread.
@@ -1128,6 +1183,18 @@ pub(crate) trait Shell: Send + Sync + 'static {
         let _ = path;
         Err(ShellError::Unsupported)
     }
+    /// Whether `folder` is shared on the network; `None` where it can't be (a file server's, a
+    /// system without sharing). Background thread.
+    fn network_shared(&self, folder: &Path) -> Option<bool> {
+        let _ = folder;
+        None
+    }
+    /// The system's window for choosing who `folder` is shared with on the network, over `owner`;
+    /// returns once it is closed. Background thread.
+    fn share_on_network(&self, folder: &Path, owner: Option<WindowRef>) -> Result<(), ShellError> {
+        let _ = (folder, owner);
+        Err(ShellError::Unsupported)
+    }
     /// Windows' own Properties window for `paths`, with the pages only Windows has (security,
     /// sharing, previous versions, ...). Background thread.
     fn show_properties(
@@ -1156,6 +1223,13 @@ pub(crate) trait Shell: Send + Sync + 'static {
     fn run_path_verb(&self, path: &Path, verb: &str) -> Result<(), ShellError> {
         let _ = (path, verb);
         Err(ShellError::Unsupported)
+    }
+    /// What File Explorer's double-click on the disc drive at `root` does when that isn't opening
+    /// it (#2316: the program the disc's `autorun.inf` names), run in the menu host. `false` when
+    /// the drive's default command is to open it, which the caller then does. Background thread.
+    fn run_disc_default(&self, root: &Path) -> Result<bool, ShellError> {
+        let _ = root;
+        Ok(false)
     }
     /// Known folders and drive letters. Background thread; must not probe network drives.
     fn load_places(&self) -> Vec<Place>;
@@ -1268,6 +1342,13 @@ pub(crate) trait Shell: Send + Sync + 'static {
         let _ = paths;
         false
     }
+    /// Why the user may not make a new file (`files`) or a new folder (`folders`) in `folder`, when
+    /// its permissions say so; `None` when they may, or when it can't be told. Writes nothing.
+    /// Background thread.
+    fn refuses_new(&self, folder: &Path, files: bool, folders: bool) -> Option<std::io::Error> {
+        let _ = (folder, files, folders);
+        None
+    }
     /// Runs `op` as administrator: the system asks for permission (UAC), and that is the only
     /// window. Progress goes to `progress`, and setting `progress.cancel` stops it before the next
     /// item. Arke has settled every name conflict (`op` says where each item lands); an item whose
@@ -1367,14 +1448,20 @@ pub(crate) trait Shell: Send + Sync + 'static {
     fn recycle_bin_watch_dirs(&self) -> Vec<PathBuf> {
         Vec::new()
     }
+    /// Whether the Recycle Bin has an item on any drive, looking no further than the first.
+    /// Background thread.
+    fn recycle_bin_holds_any(&self) -> bool {
+        false
+    }
     /// Recycle Bin contents across all drives, handed to `found` a few items at a time as they are
-    /// read (#660); `found` returns `false` to stop there. Read only. Background thread.
+    /// read (#660); `found` returns `false` to stop there. Returns how many records couldn't be
+    /// read, and so are not among them. Read only. Background thread.
     fn recycle_bin(
         &self,
         found: &mut dyn FnMut(Vec<RecycledItem>) -> bool,
-    ) -> Result<(), ShellError> {
+    ) -> Result<usize, ShellError> {
         let _ = found;
-        Ok(())
+        Ok(0)
     }
     /// Restores Recycle Bin items to their original location, recreating missing folders.
     /// Windows asks if a file with the same name already exists. Background thread.
@@ -1529,6 +1616,11 @@ pub(crate) trait Shell: Send + Sync + 'static {
     fn clipboard_seq(&self) -> u32;
     /// Whether the clipboard has files, virtual ones included (format check only, clipboard not opened). UI thread safe.
     fn clipboard_has_files(&self) -> bool;
+    /// Whether the clipboard has files with paths of their own, which virtual ones haven't: what
+    /// a shortcut can lead to (#2462). A format check only. UI thread safe.
+    fn clipboard_has_paths(&self) -> bool {
+        self.clipboard_has_files()
+    }
     /// Whether the clipboard has a picture or text, which Paste makes a new file of when there
     /// are no files (#675). A format check only: the clipboard is not opened or read. UI thread safe.
     fn clipboard_has_data(&self) -> bool {
@@ -1570,6 +1662,13 @@ pub(crate) trait Shell: Send + Sync + 'static {
     /// `px` is the physical size it will be drawn at (the system's own frame for it is used when
     /// it has one; 0 for the largest available). Background thread.
     fn type_icon(&self, _ext: &str, _px: u32) -> Option<arke_core::thumbs::Thumbnail> {
+        None
+    }
+
+    /// The system's own icon for `of`, for one drawn `px` physical pixels wide (#500); `None`
+    /// when it has none (Arke's stays). Reads no file but the icon's, and a local drive.
+    /// Background thread.
+    fn system_icon(&self, _of: &SystemIcon, _px: u32) -> Option<arke_core::thumbs::Thumbnail> {
         None
     }
 
@@ -1618,6 +1717,65 @@ pub(crate) trait Shell: Send + Sync + 'static {
     ) -> Result<Option<arke_core::media_info::MediaDetails>, ShellError> {
         let _ = path;
         Ok(None)
+    }
+
+    /// The version, description and maker a program or library carries (#865, #848), for files
+    /// `arke_core::filetype::can_read_version` allows. Background thread. `None`: none.
+    fn program_version(&self, path: &Path) -> Option<ProgramVersion> {
+        let _ = path;
+        None
+    }
+
+    /// The tags kept with the item at `path` itself (#312). Background thread.
+    fn kept_tags(&self, path: &Path) -> Vec<Mark> {
+        let _ = path;
+        Vec::new()
+    }
+
+    /// Keeps the `now` tags with the item at `path`, beside those there that aren't `ours`. No
+    /// failure to tell of where that can't be: Arke's own list has them. Background thread.
+    fn keep_tags(&self, path: &Path, now: &[Mark], ours: &dyn Fn(&str) -> bool) {
+        let _ = (path, now, ours);
+    }
+
+    /// The number the file system knows the item at `path` by, which stays when it is moved on
+    /// its drive. Background thread.
+    fn file_id(&self, path: &Path) -> Option<FileId> {
+        let _ = path;
+        None
+    }
+
+    /// Where the item numbered `id` is, which was at `last`. Background thread.
+    fn locate(&self, id: FileId, last: &Path) -> Whereabouts {
+        let _ = (id, last);
+        Whereabouts::Unknown
+    }
+
+    /// The programs that mark files with something of their own (a sync client's check, the lock
+    /// of one that encrypts files, #743). Background thread; none where the system has no such
+    /// thing.
+    fn mark_sources(&self) -> Vec<MarkSource> {
+        Vec::new()
+    }
+
+    /// The marks the program at `source` in [`Self::mark_sources`] has for `items` of `dir` (their
+    /// names and attributes), about `px` pixels wide. Background thread: it may take seconds.
+    fn marks_from(
+        &self,
+        source: usize,
+        dir: &Path,
+        items: &[(Arc<str>, u32)],
+        px: u32,
+    ) -> MarksAnswer {
+        let _ = (source, dir, px);
+        MarksAnswer::Marks(vec![None; items.len()])
+    }
+
+    /// Calls `heard` when a program tells the system that an item in `dir` looks different now,
+    /// until what this returns is dropped. Background thread.
+    fn follow_marks(&self, dir: &Path, heard: Box<dyn Fn() + Send>) -> Option<Box<dyn Send>> {
+        let _ = (dir, heard);
+        None
     }
 
     /// Plays a video in Quick Look (#37), in a separate process (`video_host.rs`): the session's
@@ -1854,6 +2012,13 @@ pub(crate) trait Shell: Send + Sync + 'static {
         let _ = (sources, dest);
         Err(ShellError::Unsupported)
     }
+    /// Puts each of `sources` in the user's list of apps in the Start menu, as a shortcut named
+    /// like the item, and returns the ones created: one that is there already isn't added again.
+    /// Background thread.
+    fn add_to_start(&self, sources: &[PathBuf]) -> Result<Vec<PathBuf>, ShellError> {
+        let _ = sources;
+        Err(ShellError::Unsupported)
+    }
     /// Whether File Explorer's "Show recently used files" is on (not `ShowRecent` = 0 and not
     /// turned off by the "no recent documents history" policy). Home hides its recent files
     /// when it is off. Reads the registry only. Background thread.
@@ -1914,9 +2079,35 @@ pub(crate) trait Shell: Send + Sync + 'static {
         let _ = root;
         Err(ShellError::Unsupported)
     }
+    /// What the local drive at `root` is, for its icon (#2421): a query or two that don't wake the
+    /// disk. Background thread.
+    fn drive_look(&self, root: &Path) -> crate::drive_looks::DriveLook {
+        let _ = root;
+        crate::drive_looks::DriveLook::default()
+    }
+    /// The icon the drive at `root` was given in the system (#1882), as the file that holds it and
+    /// which of its icons: set for its letter, or, with `read_drive`, named by a file on it. `None`
+    /// for a drive with the system's own. Background thread.
+    fn drive_icon(&self, root: &Path, read_drive: bool) -> Option<(PathBuf, i32)> {
+        let _ = (root, read_drive);
+        None
+    }
+    /// The weights the installed font `family` comes in, lightest first (400 is regular), each
+    /// with the font's name for it in `locale` where it has one. Background thread.
+    fn font_weights(&self, family: &str, locale: &str) -> Vec<(u16, String)> {
+        let _ = (family, locale);
+        Vec::new()
+    }
     /// Whether the drive at `root` is a BitLocker drive that is locked: its contents can't be
     /// listed until it is unlocked (#623). A few shell calls; background thread.
     fn is_drive_locked(&self, root: &Path) -> bool {
+        let _ = root;
+        false
+    }
+    /// Whether `root` is a mapped drive the system remembers but hasn't connected (#1972): listed,
+    /// and connected when it is opened. From the system's own record, no network; background
+    /// thread.
+    fn is_drive_unconnected(&self, root: &Path) -> bool {
         let _ = root;
         false
     }
@@ -1982,10 +2173,16 @@ pub(crate) trait Shell: Send + Sync + 'static {
         Vec::new()
     }
     /// Opens `path` with the app Windows names `id` (a [`TypeApp::id`] from [`Self::type_apps`]),
-    /// as File Explorer's "Open with" submenu does. `Ok(false)` when Windows no longer offers
-    /// that app for the type. Background thread.
-    fn open_with_type_app(&self, path: &Path, id: &str) -> Result<bool, ShellError> {
-        let _ = (path, id);
+    /// as File Explorer's "Open with" submenu does. `sort` is the order of the folder view it is
+    /// opened from, as for [`Self::open`] (#2172). `Ok(false)` when Windows no longer offers that
+    /// app for the type. Background thread.
+    fn open_with_type_app(
+        &self,
+        path: &Path,
+        id: &str,
+        sort: Option<arke_core::SortSpec>,
+    ) -> Result<bool, ShellError> {
+        let _ = (path, id, sort);
         Err(ShellError::Unsupported)
     }
     /// Windows' "How do you want to open .xxx files from now on?" chooser, as File Explorer's
@@ -2014,6 +2211,18 @@ pub(crate) trait Shell: Send + Sync + 'static {
     /// it): directly, never through a shell. Returns once it has started. Background thread.
     fn run_program(&self, program: &Path, args: &std::ffi::OsStr) -> Result<(), ShellError> {
         let _ = (program, args);
+        Err(ShellError::Unsupported)
+    }
+    /// Starts one of the user's own commands (`custom_commands.rs`) in `dir`: `program`, a
+    /// program, a script or a name on `PATH`, with `args` as its command line. Returns once it
+    /// has started. Background thread.
+    fn run_command(
+        &self,
+        program: &Path,
+        args: &std::ffi::OsStr,
+        dir: &Path,
+    ) -> Result<(), ShellError> {
+        let _ = (program, args, dir);
         Err(ShellError::Unsupported)
     }
     /// Starts `program` (a program, a batch script or a shortcut to one) with `files` as its
@@ -2058,10 +2267,23 @@ pub(crate) trait Shell: Send + Sync + 'static {
     }
     /// Whether [`Self::net_connect`] works here: "Add network location" offers a shared folder
     /// (SMB) only then, and `smb://` or `\\server\share` typed in the path bar says so when it
-    /// doesn't. Only Windows connects to SMB shares itself; elsewhere a share the system has
-    /// mounted is listed under Network.
+    /// doesn't. Windows connects to them itself, Linux through gvfs when `gio` is there; a share
+    /// the system has mounted is listed under Network either way.
     fn connects_smb(&self) -> bool {
         cfg!(windows)
+    }
+    /// Whether SMB shares are folders of their own here, mounted by [`Self::net_connect`] (Linux:
+    /// gvfs), rather than paths Arke opens as they are (Windows): a typed address is then opened
+    /// in its folder ([`Self::smb_folder`]), or asks to sign in first.
+    fn mounts_smb(&self) -> bool {
+        false
+    }
+    /// The folder a typed SMB address (`\\server\share\a`, `smb://server/share/a`) is shown in
+    /// where shares are mounted ([`Self::mounts_smb`]), once its share is; `None` otherwise. Reads
+    /// the names of the local folder the mounts are in, never the share.
+    fn smb_folder(&self, address: &str) -> Option<PathBuf> {
+        let _ = address;
+        None
     }
     /// Disconnects a network drive (`Z:\`). Background thread.
     fn net_disconnect(&self, drive: &Path) -> Result<(), ShellError> {
@@ -2191,19 +2413,66 @@ pub(crate) trait Shell: Send + Sync + 'static {
     fn beep(&self) {}
 }
 
-/// Shortcut file name such as `notes.txt - Shortcut.lnk` (localized; drive roots use the letter).
+/// Shortcut file name such as `notes.txt - Shortcut.lnk` (localized; drive roots use the letter),
+/// or as File Explorer's settings say (`naming`: its `link` value and `ShortcutNameTemplate`).
 /// Adds a number when `taken` reports the name exists.
 #[cfg_attr(
     not(windows),
     expect(dead_code, reason = "shortcut files (.lnk) are Windows'")
 )]
-pub(crate) fn shortcut_path(source: &Path, dest: &Path, taken: impl Fn(&Path) -> bool) -> PathBuf {
+pub(crate) fn shortcut_path(
+    source: &Path,
+    dest: &Path,
+    naming: &(Option<Vec<u8>>, Option<String>),
+    taken: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    let (link, template) = naming;
+    let usual = |name: &str| rust_i18n::t!("dnd.shortcut_name", name = name).into_owned();
     shortcut_path_named(
         source,
         dest,
-        |name| rust_i18n::t!("dnd.shortcut_name", name = name).into_owned(),
+        |name| shortcut_label(name, link.as_deref(), template.as_deref(), usual),
         taken,
     )
+}
+
+/// The name of a shortcut to `name`, without `.lnk`: by the `template` set for them (such as
+/// `"%s.lnk"`), else `name` alone where `link` says no suffix (it begins with four zero bytes),
+/// else `usual`.
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "shortcut files (.lnk) are Windows'")
+)]
+pub(crate) fn shortcut_label(
+    name: &str,
+    link: Option<&[u8]>,
+    template: Option<&str>,
+    usual: impl Fn(&str) -> String,
+) -> String {
+    let from_template = template.and_then(|template| {
+        let template = template.trim().trim_matches('"');
+        if !template.to_ascii_lowercase().ends_with(".lnk") {
+            return None;
+        }
+        let (before, after) = template[..template.len() - 4].split_once("%s")?;
+        // Nothing else to fill in, and nothing a file name can't have.
+        let odd = |c| "%\\/:*?\"<>|".contains(c);
+        (!before.contains(odd) && !after.contains(odd)).then(|| format!("{before}{name}{after}"))
+    });
+    match from_template {
+        Some(label) => label,
+        None if link.is_some_and(|value| value.starts_with(&[0; 4])) => name.to_owned(),
+        None => usual(name),
+    }
+}
+
+/// What an item is called in the Start menu's list of apps: a file goes without its extension.
+#[cfg_attr(not(windows), expect(dead_code, reason = "the Start menu is Windows'"))]
+pub(crate) fn app_name(name: &str, is_dir: bool) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, _)) if !is_dir && !stem.is_empty() => stem.to_owned(),
+        _ => name.to_owned(),
+    }
 }
 
 /// [`shortcut_path`] with the naming pattern from `label`, so tests do not depend on the locale.

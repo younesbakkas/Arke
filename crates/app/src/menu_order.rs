@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The order of Arke's context menu entries as Arke 0.13 and earlier let them be dragged in
 //! Settings › Context menu (#263): read only to make the layout that draws the menus as that
 //! order did (`menu_layout::from_old_order`, settings version 3).

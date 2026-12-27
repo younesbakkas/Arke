@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests for selecting in search results (#413, `explorer/search_select.rs`): Ctrl+A,
 //! Ctrl and Shift clicks and keys, the marquee, and the actions on a selection from several
 //! folders (delete, copy, the menu, the shelf, drag); and for opening a hit's folder from its

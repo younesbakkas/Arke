@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What each open menu was read from, so a command picked from a menu whose host is gone by then
 //! (an extension crashed in it while the menu was open) can still run: the menu is read again in
 //! the next host and the same item is run there (#949). Only for a command that never began.

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests for icon sizes (`explorer/icons.rs`) and the Details view tree
 //! (`explorer/tree.rs`).
 
@@ -784,15 +788,16 @@ fn tree_folder_menu_creates_inside_nested_folders(cx: &mut TestAppContext) {
     wait_until(cx, &view, "alpha listed", |v| view_names(v).len() == 5);
 
     // alpha\inner, collapsed: the group sits right under Open, as at the top of VS Code's menu,
-    // with "New file…" and "New folder…" in "New" (#190).
+    // with "New folder…" itself and "New file…" and it in "New" (#190).
     right_click(&view, cx, Some(1));
     let labels = menu_labels(&view, cx).unwrap();
     assert_eq!(
-        labels[..5],
+        labels[..6],
         [
             tr("menu.open"),
             tr("menu.open_in_new_tab"),
             "—".into(),
+            tr("menu.new_folder"),
             format!("{} ›", tr("menu.new")),
             tr("menu.search_in_folder"),
         ]
@@ -1063,6 +1068,33 @@ fn rename_box_shows_the_name_in_every_view(cx: &mut TestAppContext) {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
     }
+}
+
+/// On the photo wall too, over a tile that cuts off everything else at its edge (#2773).
+#[gpui::test]
+fn the_rename_box_on_the_photo_wall_shows_a_long_name_whole(cx: &mut TestAppContext) {
+    let long = format!("{}.txt", "quarterly report draft ".repeat(5).trim_end());
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\w", vec![file(&long, 1), file("zz.txt", 1)]);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\w");
+    wait_until(cx, &view, "load", loaded(r"C:\w"));
+    view.update(cx, |v, cx| v.pick_view_mode(ViewMode::Photos, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("home f2");
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    let rows = view.update(cx, |v, cx| {
+        v.renaming
+            .as_ref()
+            .map_or(0, |r| r.input.read(cx).rows_drawn())
+    });
+    assert!(rows > 2, "a 118-character name on {rows} rows");
+    let tile = cx.debug_bounds("photo-0").expect("the tile");
+    let shown = cx.debug_bounds("rename-box").expect("the box");
+    assert!(shown.size.width >= tile.size.width - px(16.), "{shown:?}");
+    assert!(shown.bottom() > tile.bottom(), "{shown:?} in {tile:?}");
 }
 
 /// Under an icon the rename box shows a long name whole, on as many lines as it takes, and grows

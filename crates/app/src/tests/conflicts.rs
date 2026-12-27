@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests: the name conflict dialog of copies and moves (`explorer/conflicts.rs`,
 //! `explorer/conflict_dialog.rs`). The fake shell stands in for the copy engine and records what
 //! it was handed; the engine's own part (nothing asks, a late name is refused) is tested in

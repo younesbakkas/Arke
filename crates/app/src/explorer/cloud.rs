@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Cloud sync states of the current folder's items (syncing, not synced), for the badges after the
 //! names.
 //!
@@ -94,8 +98,9 @@ struct ProviderReads {
     asked: HashSet<Arc<str>>,
     /// Read as still uploading (the flag: a folder).
     pending: HashMap<Arc<str>, bool>,
-    /// Folders read as holding something online-only.
-    online: HashSet<Arc<str>>,
+    /// What was read of the others that their attributes don't tell: a folder that holds
+    /// something online-only, an item left out of the sync.
+    told: HashMap<Arc<str>, CloudSync>,
     /// A read is running; one at a time.
     inflight: bool,
     /// Asked for while one ran.
@@ -163,13 +168,13 @@ impl ProviderReads {
         let found: HashMap<&Arc<str>, CloudSync> = found.iter().map(|(n, s)| (n, *s)).collect();
         for (name, folder) in checked {
             self.pending.remove(name);
-            self.online.remove(name);
+            self.told.remove(name);
             match found.get(name) {
                 Some(CloudSync::Syncing) => {
                     self.pending.insert(Arc::clone(name), *folder);
                 }
-                Some(CloudSync::OnlineOnly) => {
-                    self.online.insert(Arc::clone(name));
+                Some(state @ (CloudSync::OnlineOnly | CloudSync::Excluded)) => {
+                    self.told.insert(Arc::clone(name), *state);
                 }
                 Some(CloudSync::NotSynced) | None => {}
             }
@@ -183,15 +188,15 @@ impl ProviderReads {
 }
 
 /// `scanned` states plus what was `read` of single items: the ones still uploading show as
-/// syncing, folders holding something online-only as online-only.
+/// syncing, the rest as they were read ([`ProviderReads::told`]).
 fn with_read(scanned: &States, read: &ProviderReads) -> States {
-    if read.pending.is_empty() && read.online.is_empty() {
+    if read.pending.is_empty() && read.told.is_empty() {
         return Arc::clone(scanned);
     }
     let mut states = (**scanned).clone();
-    let online = read.online.iter().map(|n| (n, CloudSync::OnlineOnly));
+    let told = read.told.iter().map(|(n, sync)| (n, *sync));
     let pending = read.pending.keys().map(|n| (n, CloudSync::Syncing));
-    states.extend(online.chain(pending).map(|(n, sync)| (Arc::clone(n), sync)));
+    states.extend(told.chain(pending).map(|(n, sync)| (Arc::clone(n), sync)));
     Arc::new(states)
 }
 
@@ -1277,20 +1282,23 @@ mod tests {
     }
 
     /// A folder holding something online-only shows so until a read says otherwise, and isn't
-    /// read again and again meanwhile.
+    /// read again and again meanwhile. So does one left out of the sync (#2834), also where the
+    /// scan says that it isn't synced.
     #[test]
-    fn a_folder_holding_something_online_only_shows_so() {
-        let mut reads = ProviderReads::default();
-        let folder = items(&[("docs", true)]);
-        let online = [(Arc::from("docs"), CloudSync::OnlineOnly)];
-        assert!(reads.ask(folder.clone(), false).is_some());
-        assert_eq!(reads.finished(&folder, &online), None);
-        let shown = |reads: &ProviderReads| with_read(&scanned(&[]), reads).get("docs").copied();
-        assert_eq!(shown(&reads), Some(CloudSync::OnlineOnly));
-        assert!(reads.pending_items().is_empty());
-        // All of it was downloaded since.
-        assert_eq!(reads.finished(&folder, &[]), None);
-        assert_eq!(shown(&reads), None);
+    fn what_was_read_of_a_folder_shows_until_the_next_read() {
+        for state in [CloudSync::OnlineOnly, CloudSync::Excluded] {
+            let mut reads = ProviderReads::default();
+            let folder = items(&[("docs", true)]);
+            assert!(reads.ask(folder.clone(), false).is_some());
+            assert_eq!(reads.finished(&folder, &[(Arc::from("docs"), state)]), None);
+            let scan = scanned(&[("docs", CloudSync::NotSynced)]);
+            let shown = |reads: &ProviderReads| with_read(&scan, reads).get("docs").copied();
+            assert_eq!(shown(&reads), Some(state));
+            assert!(reads.pending_items().is_empty());
+            // All of it was downloaded since, or it is synced again.
+            assert_eq!(reads.finished(&folder, &[]), None);
+            assert_eq!(shown(&reads), Some(CloudSync::NotSynced));
+        }
     }
 
     fn listed(entries: &[Entry]) -> Vec<io::Result<Entry>> {

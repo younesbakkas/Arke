@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The places that list Arke's languages and can't be made from the list in `arke_lang`, each
 //! checked against it. A new language that one of them lacks is reported by name, here and in
 //! `cargo xtask i18n check`, instead of being found by a user.

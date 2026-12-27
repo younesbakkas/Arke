@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Settings > About > Report a problem: collects version, Windows build, how Arke is installed, its
 //! memory, main settings, the security software, the drives and recent log lines into text that
 //! can be copied, saved, or used to open a prefilled GitHub issue.
@@ -21,8 +25,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::Workspace;
-use super::settings_panel::{SettingsEvent, SettingsPanel, expander};
+use super::settings_panel::{SettingsEvent, SettingsPanel, expander, readable};
 use super::update_page::{button, open_url};
+use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::build_info;
 use crate::settings::{Settings, SettingsStore};
@@ -218,14 +223,16 @@ fn system_version() -> String {
 /// Main settings, excluding paths, recent folders and accounts.
 fn settings_summary(s: &Settings) -> String {
     format!(
-        "- theme {:?}, material {:?}, density {:?}, tabs {:?}\n\
+        "- theme {:?}, material {:?}, file icons {:?}, density {:?}, tabs {:?}\n\
          - view {:?}, sort {:?}{}, folders {:?}, groups {}, per-folder views {}\n\
-         - hidden {}, protected {}, extensions {}, thumbnails {} (network {}), folder sizes {}\n\
-         - single click {} (point to select {}), check boxes {}, status chip {}, preview {}, \
+         - hidden {}, protected {}, extensions {}, thumbnails {} (network {}), status marks {}, folder sizes {}, \
+         tags {} ({} made, names {})\n\
+         - single click {} (point to select {}), archives as folders {}, check boxes {}, status chip {}, preview {}, \
          search this PC {}\n\
          - keep running {}, start {:?}\n",
         s.theme,
         s.material,
+        s.file_icons,
         s.density,
         s.tab_layout,
         s.default_view,
@@ -243,9 +250,14 @@ fn settings_summary(s: &Settings) -> String {
         s.show_extensions,
         s.show_thumbnails,
         s.network_thumbnails,
+        s.status_marks,
         s.folder_sizes,
+        s.tags_on,
+        s.tags.len(),
+        s.tag_names,
         s.single_click,
         s.point_to_select,
+        s.archives_as_folders,
         s.show_checkboxes,
         s.status_chip,
         s.preview_pane,
@@ -839,7 +851,9 @@ pub(super) fn report_card(
             div()
                 .text_size(theme::fs_12())
                 .text_color(theme::text_subtle())
-                .child(t!("report.email", address = SUPPORT_EMAIL).into_owned()),
+                .child(readable(
+                    t!("report.email", address = SUPPORT_EMAIL).into_owned(),
+                )),
         )
         .child(button(
             "report-email-copy",
@@ -907,19 +921,22 @@ pub(super) fn report_card(
             div()
                 .text_size(theme::fs_12())
                 .text_color(theme::text_subtle())
-                .child(what.into_owned()),
+                .child(readable(what.into_owned())),
         )
         .children((!repo.is_empty()).then(|| {
             div()
                 .text_size(theme::fs_12())
                 .text_color(theme::text_subtle())
-                .child(t!("report.paste_hint").into_owned())
+                .child(readable(t!("report.paste_hint").into_owned()))
         }))
         .child(options)
         .child(crate::scrollbar::nested(
             div()
                 .id("report-preview")
                 .debug_selector(|| "report-preview".to_owned())
+                // On the box, not on the text in it, which reaches over what is around the box
+                // once it scrolls.
+                .a11y_text_only(|| preview.clone())
                 .max_h(crate::theme::scaled_px(280.))
                 .overflow_y_scroll()
                 .track_scroll(scroll)
@@ -937,11 +954,14 @@ pub(super) fn report_card(
         .child(actions)
         .child(email)
         .children(note.map(|note| {
-            let (icon, color, text) = match note {
-                Ok(text) => (Icon::Check, theme::signal(), text),
-                Err(e) => (Icon::Close, theme::danger(), e),
+            // As the backup's result: a failure interrupts the screen reader.
+            let (icon, color, text, role) = match note {
+                Ok(text) => (Icon::Check, theme::signal(), text, gpui::Role::Status),
+                Err(e) => (Icon::Close, theme::danger(), e, gpui::Role::Alert),
             };
             div()
+                .id("report-note")
+                .a11y_live(role, text.clone())
                 .flex()
                 .items_center()
                 .gap(theme::s_8())

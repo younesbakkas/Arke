@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Inline folder tree in the Details view (setting "Expand folders in the list", off by default).
 //!
 //! - Folders get a chevron in the Name cell; clicking it, or → on the cursor folder, lists the

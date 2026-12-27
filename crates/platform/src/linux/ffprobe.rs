@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! A video's or audio file's details (frame size, length, bitrate) for the preview's details,
 //! from FFmpeg's `ffprobe` when it is installed, else from GStreamer's discoverer in Arke's own
 //! `arke-video-host` (which prints them as `ffprobe` does): in a process of its own, ended past a

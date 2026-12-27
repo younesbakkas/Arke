@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! [`RoutingFs`]: the app's `Fs`. Remote URLs go to [`Remotes`], places inside archives to an
 //! [`ArchiveFs`], everything on the disk to the local file system, and what only looks like one of
 //! the first two nowhere. Remote folders are not watched (no change notifications over

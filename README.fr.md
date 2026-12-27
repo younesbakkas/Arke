@@ -331,4 +331,8 @@ que vous en verrez un double. Le nom est aussi un clin d'œil au navigateur Arc.
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), les textes des licences des dépendances dans
 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
+Vous pouvez forker et modifier Arke. Si vous publiez une version modifiée, conservez la mention de
+copyright, indiquez qu'elle est modifiée et donnez-lui un nom et un logo qui lui sont propres : voir
+[NOTICE](NOTICE) et [TRADEMARK.md](TRADEMARK.md).
+
 Copyright © 2026 Koimsurai ([NOTICE](NOTICE))

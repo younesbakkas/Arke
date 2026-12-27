@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The Windows context menu ("More options") is read and invoked in a separate
 //! process, `arke.exe --shell-host`.
 //!
@@ -24,9 +28,11 @@
 //! - The spare starts a moment after the first menu read and warms up at low priority (EcoQoS, low
 //!   memory priority) with the menus of the kinds of items last right-clicked (`learned.rs`, which
 //!   keeps them for the next start), so their extensions are loaded before it takes over: warmed
-//!   with arke.exe's menu only, its first menu took 2.5 to 9.4 s on a developer's PC (#726). A kind
-//!   it hangs or ends on is left out from then on. It then gives its memory back to Windows until
-//!   it takes over:
+//!   with arke.exe's menu only, its first menu took 2.5 to 9.4 s on a developer's PC (#726). Where
+//!   fewer kinds were right-clicked, a folder, its empty space and a file of no type stand in for
+//!   the rest, and what their menus had is kept, so the first right-click has them too
+//!   (`warm_up.rs`, #2394). A kind it hangs or ends on is left out from then on. It then gives its
+//!   memory back to Windows until it takes over:
 //!   about 0 MB in use instead of about 10 MB, and its first read is only a few ms slower than a
 //!   warm host's, against about 1.2 s for a host started then (#278).
 //! - A host that only read menus exits as soon as Arke closes it (Arke quitting, the installer
@@ -69,7 +75,7 @@ use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 
 use crate::host_pipe::{self, Out, start_writer, wait_written};
-use crate::platform::context_menu::ReadTiming;
+use crate::platform::context_menu::{self as platform_menu, ReadTiming};
 use crate::shell::MenuHandler;
 use crate::shell::WindowRef;
 use crate::shell::{AssocApp, ShellError, ShellMenu, ShellMenuEntry};
@@ -77,6 +83,7 @@ use crate::shell::{AssocApp, ShellError, ShellMenu, ShellMenuEntry};
 mod again;
 mod away;
 mod learned;
+mod warm_up;
 
 // The hosts follow the user being away while Arke waits with no window (see `away.rs`).
 #[cfg(test)]
@@ -108,6 +115,8 @@ const WARMING_REPLY: u64 = u64::MAX - 2;
 /// Id of the line a host sends, unasked, with a line of its log ([`Reply::Note`]), which Arke
 /// writes to its own (#1877).
 const NOTE_REPLY: u64 = u64::MAX - 3;
+/// Id of the line a host sends, unasked, with a menu it warmed up with ([`Reply::Warmed`]).
+const WARMED_REPLY: u64 = u64::MAX - 4;
 /// A whole menu read this long is described while it goes on, before it is given up on at
 /// [`QUERY_TIMEOUT`]: where it is and the modules on its stack, for the log (#726).
 const STUCK_AFTER: Duration = Duration::from_secs(5);
@@ -226,6 +235,12 @@ enum HostRequest {
         root: PathBuf,
         verb: String,
     },
+    /// A disc drive's default command, run unless it is opening the drive (#2316: the program an
+    /// `autorun.inf` names). The host retires after it, as after a command.
+    DiscDefault {
+        id: u64,
+        root: PathBuf,
+    },
     /// The apps Windows offers for `path`'s type, for a file's "Open with" submenu (#821;
     /// answered when ready, beside a whole menu being read).
     OpenWithApps {
@@ -239,6 +254,10 @@ enum HostRequest {
         id: u64,
         path: PathBuf,
         app: String,
+        /// The sort of the folder view it is opened from (`SortSpec::keys`), `None` outside one
+        /// (#2172).
+        #[serde(default)]
+        view: Option<Vec<arke_core::SortKey>>,
     },
 }
 
@@ -265,6 +284,9 @@ enum Reply {
     Dropped,
     /// The verb was run on the drive.
     DriveVerbRan,
+    /// Whether the disc drive's default command was run ([`HostRequest::DiscDefault`]): `false`
+    /// when it is opening the drive.
+    DiscDefaultRan(bool),
     /// Where the files a virtual machine's tools brought over are ([`HostRequest::BringOver`]);
     /// `None` when the shell copied them itself.
     BroughtOver(Option<Vec<PathBuf>>),
@@ -278,6 +300,16 @@ enum Reply {
     /// The host is about to read the menu at this place in [`HostRequest::Warm`] (sent as
     /// [`WARMING_REPLY`], unasked): the one to blame if nothing more comes.
     Warming(usize),
+    /// The menu at this place in [`HostRequest::Warm`] was read, of `item` (sent as
+    /// [`WARMED_REPLY`], unasked). Nothing in it can be picked: only what it had counts.
+    Warmed {
+        at: usize,
+        item: PathBuf,
+        menu: ShellMenu,
+    },
+    /// The menu at this place in [`HostRequest::Warm`] is still not read after [`WARM_HUNG`], while
+    /// the rest went on without it (sent as [`WARMING_REPLY`], unasked).
+    WarmHung(usize),
     /// A menu item is about to run (sent as [`BEGUN_REPLY`], unasked). A host gone without it
     /// never ran the item, so it can be run in another one (#949).
     Begun,
@@ -345,7 +377,9 @@ where
     start_reader(input, tx, send_reply.clone());
     let watch = watch_whole_reads(send_reply.clone());
     // A request that came before warming up was done: served first.
-    let mut first = warm.then(|| warm_and_say_so(&rx, &send_reply)).flatten();
+    let mut first = warm
+        .then(|| warm_up::warm_and_say_so(&rx, &send_reply))
+        .flatten();
     let mut invoked = false;
     while let Some(head) = first.take().or_else(|| rx.recv().ok()) {
         // Of queued queries only the last is read; earlier menus were already closed.
@@ -421,9 +455,20 @@ where
                     let ran = crate::platform::sys::run_shell_verb(root, verb);
                     host_reply(id, ran.map(|()| Reply::DriveVerbRan))
                 }
-                HostRequest::OpenWithInvoke { id, path, app } => {
+                HostRequest::DiscDefault { id, root } => {
                     invoked = true;
-                    let opened = crate::platform::context_menu::open_with_app(&path, &app);
+                    let ran = crate::platform::sys::run_drive_default(root);
+                    host_reply(id, ran.map(Reply::DiscDefaultRan))
+                }
+                HostRequest::OpenWithInvoke {
+                    id,
+                    path,
+                    app,
+                    view,
+                } => {
+                    invoked = true;
+                    let opened =
+                        crate::platform::context_menu::open_with_app(&path, &app, view.as_deref());
                     host_reply(id, opened.map(Reply::OpenedWith))
                 }
                 // Told what to warm up with after warming up already: too late to matter.
@@ -696,73 +741,6 @@ fn read_watched(
     let read = read_menu(paths, background, extended, defer);
     let _ = watch.send(false);
     read
-}
-
-/// A spare warms up ([`warm_up`]), says it has ([`WARM_REPLY`]) and gives its memory back;
-/// returns a request that came meanwhile, to serve first.
-fn warm_and_say_so(
-    rx: &flume::Receiver<HostRequest>,
-    send_reply: &impl Fn(&HostReply),
-) -> Option<HostRequest> {
-    let first = warm_up(rx, send_reply);
-    send_reply(&HostReply {
-        id: WARM_REPLY,
-        result: Ok(Reply::Warm),
-    });
-    spare::give_memory_back();
-    first
-}
-
-/// Warms a new host up before it is asked anything, at the priority it was started with: reads
-/// menus once so their extensions are loaded, and "Send to" builds its list. A spare is told
-/// which menus ([`HostRequest::Warm`]: the kinds of items last right-clicked, #726); otherwise,
-/// and when it is told none, it reads arke.exe's. A host started for a menu is asked for it at
-/// once and doesn't warm up: that menu loads what it needs. A request that comes in meanwhile
-/// stops the warm-up between two reads; the one that came first is returned, to serve first.
-fn warm_up(
-    rx: &flume::Receiver<HostRequest>,
-    send_reply: &impl Fn(&HostReply),
-) -> Option<HostRequest> {
-    let mut menus = match rx.recv_timeout(WARM_WAIT) {
-        Ok(HostRequest::Warm { menus }) => menus,
-        Ok(asked) => return Some(asked),
-        Err(flume::RecvTimeoutError::Timeout) => Vec::new(),
-        Err(flume::RecvTimeoutError::Disconnected) => return None,
-    };
-    let exe = crate::paths::own_exe().ok()?;
-    if menus.is_empty() {
-        menus.push(Warmer {
-            kind: ".exe".to_owned(),
-            path: Some(exe.clone()),
-        });
-    }
-    let dir = crate::paths::menu_warm_dir()?;
-    for (at, warmer) in menus.iter().enumerate() {
-        if !rx.is_empty() {
-            return None;
-        }
-        let Some(item) = StandIn::of(warmer, &exe, &dir) else {
-            continue;
-        };
-        send_reply(&HostReply {
-            id: WARMING_REPLY,
-            result: Ok(Reply::Warming(at)),
-        });
-        if let Ok(menu) = crate::platform::context_menu::query(
-            std::slice::from_ref(&item.path),
-            item.background,
-            false,
-        ) {
-            crate::platform::context_menu::release(menu.session);
-        }
-    }
-    // Empty now, unless an extension has a file in it open still.
-    let _ = std::fs::remove_dir(&dir);
-    if rx.is_empty() {
-        // Send To, which Arke lists itself (#278).
-        crate::platform::context_menu::warm_send_to(&exe);
-    }
-    None
 }
 
 /// A host asked nothing for [`idle::AFTER`] lowers its memory priority, so Windows takes its
@@ -1499,8 +1477,22 @@ fn spawn_host(standby: bool) -> Result<Host, SpawnError> {
                             continue;
                         };
                         if reply.id == WARMING_REPLY {
-                            if let Ok(Reply::Warming(at)) = reply.result {
-                                *warming_at.lock() = Some((at, Instant::now()));
+                            match reply.result {
+                                Ok(Reply::Warming(at)) => {
+                                    *warming_at.lock() = Some((at, Instant::now()));
+                                }
+                                Ok(Reply::WarmHung(at)) => warm_up_hung(warming.get(at)),
+                                _ => {}
+                            }
+                            continue;
+                        }
+                        if reply.id == WARMED_REPLY {
+                            if let Ok(Reply::Warmed { at, item, menu }) = reply.result
+                                && let Some(warmer) = warming.get(at)
+                            {
+                                let blocked = platform_menu::blocked_extensions();
+                                let kind = &warmer.kind;
+                                crate::explorer::learn_warmed_menu(kind, &item, menu, &blocked);
                             }
                             continue;
                         }
@@ -1582,6 +1574,18 @@ fn spawn_host(standby: bool) -> Result<Host, SpawnError> {
         ended,
         stuck,
     })
+}
+
+/// A host is still on the menu of `warmer` after [`WARM_HUNG`], beside whatever else it does: no
+/// host warms up with that kind from then on.
+fn warm_up_hung(warmer: Option<&Warmer>) {
+    let Some(warmer) = warmer else { return };
+    log::warn!(
+        "menu host: still warming up with {} after {} s; left out from now on",
+        warmer.kind,
+        WARM_HUNG.as_secs()
+    );
+    learned::gave_up_on(&warmer.kind);
 }
 
 /// The kind of item a menu is for, which says which extensions it loads: that of `path`, or of the
@@ -1913,6 +1917,8 @@ pub(crate) fn prewarm() {
         return;
     }
     learned::load();
+    // Before a host tells what it read: what the menus had for the user goes before that.
+    crate::menu_rows::load();
     if let Err(e) = with_host_or_start(true, |_| Ok(())) {
         log::warn!("menu host did not start: {e}");
     }
@@ -2463,28 +2469,46 @@ pub(crate) fn eject_with_verb(root: &std::path::Path) -> Option<Result<(), Strin
 /// the verb was started, not once the dialog it opens is closed. `None` when there is no host to
 /// run it in. Background thread.
 pub(crate) fn run_drive_verb(root: &std::path::Path, verb: &str) -> Option<Result<(), String>> {
+    let ran = on_drive(|id| HostRequest::DriveVerb {
+        id,
+        root: root.to_path_buf(),
+        verb: verb.to_owned(),
+    })?;
+    Some(ran.map(|_| ()))
+}
+
+/// Runs the disc drive at `root`'s default command in the host unless it is opening the drive
+/// (#2316), as [`run_drive_verb`] runs a verb: `Ok(false)` when the drive is to be opened. `None`
+/// when there is no host to ask. Background thread.
+pub(crate) fn run_drive_default(root: &std::path::Path) -> Option<Result<bool, String>> {
+    let ran = on_drive(|id| HostRequest::DiscDefault {
+        id,
+        root: root.to_path_buf(),
+    })?;
+    Some(ran.map(|reply| matches!(reply, Reply::DiscDefaultRan(true))))
+}
+
+/// Sends a request about a drive that runs the drive's own shell code, [`run_drive_verb`]'s or
+/// [`run_drive_default`]'s, and waits for the reply. The host then retires, as after a command.
+fn on_drive(request: impl FnOnce(u64) -> HostRequest) -> Option<Result<Reply, String>> {
     if !isolated() {
         return None;
     }
     let started = with_host(|h| {
-        // The verb may show a window of its own; let it come to the front.
+        // What it runs may show a window of its own; let it come to the front.
         crate::platform::sys::allow_foreground();
-        let wait = submit(h, |id| HostRequest::DriveVerb {
-            id,
-            root: root.to_path_buf(),
-            verb: verb.to_owned(),
-        })?;
+        let wait = submit(h, request)?;
         Ok((h.generation, wait))
     });
     let (generation, wait) = match started {
         Ok(started) => started,
         Err(e) => {
-            log::warn!("menu host unavailable for eject: {e}");
+            log::warn!("menu host unavailable for a drive's command: {e}");
             return None;
         }
     };
     let result = match wait.recv_timeout(QUERY_TIMEOUT) {
-        Ok(Ok(_)) => Ok(()),
+        Ok(Ok(reply)) => Ok(reply),
         Ok(Err(e)) => Err(e.to_string()),
         Err(flume::RecvTimeoutError::Timeout) => Err(ShellError::HostTimeout.to_string()),
         Err(flume::RecvTimeoutError::Disconnected) => Err(ShellError::HostGone.to_string()),
@@ -2523,12 +2547,20 @@ pub(crate) fn open_with_apps(path: &Path) -> Result<Vec<AssocApp>, ShellError> {
 }
 
 /// Opens `path` with the app Windows names `app` (from [`open_with_apps`]) in the host, as File
-/// Explorer's "Open with" submenu does. `Ok(false)` when Windows no longer offers it for the
-/// type. That host then retires, as after a command (the app may have been started through
-/// objects of its own in it), and the spare takes its place. Background thread.
-pub(crate) fn open_with_invoke(path: &Path, app: &str) -> Result<bool, ShellError> {
+/// Explorer's "Open with" submenu does, from a folder view sorted by `sort` (`None` outside
+/// one), which a packaged app such as Photos steps through (#2172). `Ok(false)` when Windows no
+/// longer offers it for the type. That host then retires, as after a command (the app may have
+/// been started through objects of its own in it), and the spare takes its place. Background
+/// thread.
+pub(crate) fn open_with_invoke(
+    path: &Path,
+    app: &str,
+    sort: Option<arke_core::SortSpec>,
+) -> Result<bool, ShellError> {
+    let view: Option<Vec<arke_core::SortKey>> = sort.map(|sort| sort.keys().collect());
     if !isolated() {
-        return crate::platform::context_menu::open_with_app(path, app).map_err(ShellError::from);
+        return crate::platform::context_menu::open_with_app(path, app, view.as_deref())
+            .map_err(ShellError::from);
     }
     let (generation, wait) = with_host(|h| {
         // The app starts from the host; let it come to the front.
@@ -2537,6 +2569,7 @@ pub(crate) fn open_with_invoke(path: &Path, app: &str) -> Result<bool, ShellErro
             id,
             path: path.to_path_buf(),
             app: app.to_owned(),
+            view: view.clone(),
         })?;
         Ok((h.generation, wait))
     })?;
@@ -2839,6 +2872,11 @@ mod tests {
                 id: 3,
                 path,
                 app: "no such app".into(),
+                view: Some(
+                    arke_core::SortSpec::by(arke_core::SortColumn::Modified, false, false)
+                        .keys()
+                        .collect(),
+                ),
             },
             3,
         );
@@ -3047,6 +3085,66 @@ mod tests {
 
     /// #726: a host warms up with the menus it is told to read (a spare is told the kinds of items
     /// last right-clicked) before it says it is warm, and then serves menus as usual.
+    /// #2394: an extension that holds a menu of the warm-up up keeps neither the menus after it nor
+    /// one Arke asks for waiting.
+    #[test]
+    fn a_held_up_warm_up_holds_up_nothing_else() {
+        // SAFETY: nextest runs each test in its own process, and no other thread is running yet.
+        unsafe { std::env::set_var("ARKE_TEST_MENU_STALL", "stall:600") };
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let output = Shared::default();
+        let out = output.clone();
+        let host = std::thread::spawn(move || {
+            serve(BufReader::new(reader), out, true, Duration::ZERO);
+        });
+        let told = |kind: &str| Warmer {
+            kind: kind.into(),
+            path: None,
+        };
+        let menus = vec![told(".stall"), told(".txt"), told(".stall")];
+        let warm = serde_json::to_string(&HostRequest::Warm { menus }).unwrap();
+        writeln!(writer, "{warm}").unwrap();
+        let mut replies: Vec<HostReply> = Vec::new();
+        let mut wait = |what: &str, came: &dyn Fn(&HostReply) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(40);
+            loop {
+                let text = String::from_utf8(output.take()).unwrap();
+                replies.extend(text.lines().map(|l| serde_json::from_str(l).unwrap()));
+                if replies.iter().any(came) {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "no {what}: {replies:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait("menu after the one held up", &|reply| {
+            matches!(&reply.result, Ok(Reply::Warmed { at: 1, menu, .. })
+                if count(&menu.entries) > 3)
+        });
+        wait("third menu begun", &|reply| {
+            matches!(reply.result, Ok(Reply::Warming(2)))
+        });
+        // The third is held up, too, when Arke asks for one.
+        let dir = tempfile::tempdir().unwrap();
+        let item = dir.path().join("a.txt");
+        std::fs::write(&item, b"").unwrap();
+        let asked = Instant::now();
+        let query = serde_json::to_string(&HostRequest::Query {
+            id: 1,
+            paths: vec![item],
+            background: false,
+            extended: false,
+            defer: Vec::new(),
+        });
+        writeln!(writer, "{}", query.unwrap()).unwrap();
+        wait("menu asked for", &|reply| {
+            reply.id == 1 && matches!(reply.result, Ok(Reply::Menu { .. }))
+        });
+        assert!(asked.elapsed() < STUCK_AFTER, "{:?}", asked.elapsed());
+        drop(writer);
+        host.join().unwrap();
+    }
+
     #[test]
     fn a_host_warms_up_with_what_it_is_told_then_serves() {
         let notepad = PathBuf::from(r"C:\Windows\notepad.exe");
@@ -3082,7 +3180,7 @@ mod tests {
             .unwrap()
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
-            .filter(|r: &HostReply| r.id != WARMING_REPLY)
+            .filter(|r: &HostReply| ![WARMING_REPLY, WARMED_REPLY].contains(&r.id))
             .collect();
         assert_eq!(replies.len(), 2, "{replies:?}");
         assert_eq!(replies[0].id, WARM_REPLY);

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! File operations on Linux: copying, moving, renaming, deleting (to the trash or for good), new
 //! folders and files, and undoing them. There is no system copy engine to hand them to, so they
 //! run here, item by item. Name conflicts are settled with the user before ([`SettledOp`]) and

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What other programs ask Arke to show: folders taken over from File Explorer, a second
 //! `arke.exe`, "Show in folder", the global hotkey and `--search`.
 
@@ -182,8 +186,24 @@ pub(crate) fn hand_back(target: &str) -> Repeat {
     verdict
 }
 
-/// Answers one request of "Open folders in Arke" ([`open_taken_over`]). A network folder the early
-/// path took without looking ([`platform::takeover::OpenRequest::unchecked`]) is looked at off the
+/// `path` was asked for, in Arke or by another program: a server that shares only printers is given
+/// to `hand`, which opens File Explorer on it (#2142, #2758). Anything else, and a server that
+/// doesn't say, stays Arke's. Asks the server: not for the UI thread.
+pub(crate) fn hand_over_print_server(
+    probe: &dyn arke_core::net::NetProbe,
+    path: &Path,
+    hand: impl FnOnce(&str),
+) {
+    if arke_core::net::printers_only(probe, path)
+        && let Some(server) = path.to_str()
+    {
+        log::info!("{server} shares only printers, opening it in File Explorer");
+        hand(server);
+    }
+}
+
+/// Answers one request of "Open folders in Arke" ([`open_taken_over`]). A folder taken without
+/// looking ([`platform::takeover::OpenRequest::unchecked`]) is looked at off the
 /// UI thread first ([`open_unchecked`]) and answered once that is done; requests after it don't
 /// wait for it.
 ///
@@ -232,9 +252,10 @@ pub(crate) fn answer_taken_over(
     .detach();
 }
 
-/// [`open_taken_over`] for a network folder nobody looked at (#285): it is looked at on a thread
-/// of its own, since the server may take seconds to answer. Opens nothing and answers `false` when
-/// it is not a folder (missing, a file, the server unreachable, credentials needed): File Explorer
+/// [`open_taken_over`] for a folder nobody looked at, on the network (#285) or on a drive Arke
+/// can't see: it is looked at on a thread of its own, since a server may take seconds to answer.
+/// Opens nothing and answers `false` when it is not a folder (missing, a file, the server
+/// unreachable, credentials needed, a drive kept from other programs): File Explorer
 /// then gets it back and shows its own prompt or error. Also opens nothing once nobody waits for
 /// the answer: the takeover thread gave it back to File Explorer already.
 async fn open_unchecked(
@@ -260,20 +281,20 @@ async fn open_unchecked(
     let ms = started.elapsed().as_millis();
     if let Some(why) = why {
         log::info!(
-            "takeover: network folder {} given back to File Explorer after {ms} ms: {why}",
+            "takeover: unchecked folder {} given back to File Explorer after {ms} ms: {why}",
             folder.display()
         );
         return false;
     }
     if request.reply.is_disconnected() {
         log::info!(
-            "takeover: network folder {} found after {ms} ms, too late: File Explorer has it",
+            "takeover: unchecked folder {} found after {ms} ms, too late: File Explorer has it",
             folder.display()
         );
         return false;
     }
     log::debug!(
-        "takeover: network folder {} found after {ms} ms",
+        "takeover: unchecked folder {} found after {ms} ms",
         folder.display()
     );
     cx.update(|cx| open_taken_over(cx, services, request))
@@ -447,8 +468,11 @@ pub(crate) fn open_fresh(cx: &mut App, services: &Services, received: Instant) -
     if let Some(host) = tab_host(cx) {
         let fresh = {
             let store = settings::SettingsStore::global(cx).read(cx);
-            let last = store.state.get().recent.first().cloned();
-            fresh_tab(store.settings.start_location, last, home_folder())
+            let start = store.settings.start_location;
+            let folder = store
+                .settings
+                .start_path(start, store.state.get().recent.first());
+            fresh_tab(start, folder, home_folder())
         };
         match fresh {
             None => {
@@ -472,19 +496,21 @@ pub(crate) fn open_fresh(cx: &mut App, services: &Services, received: Instant) -
 }
 
 /// What a tab opened with no folder shows, after "New windows open to": the last tabs are open
-/// already, so that one shows Home, as a second window does (#178). `None`: This PC, which is no
-/// takeover target and opens as its own page ([`Workspace::open_this_pc_tab`]).
+/// already, so that one shows Home, as a second window does (#178). `folder`: the one the setting
+/// names (`Settings::start_path`). `None`: This PC, which is no takeover target and opens as its
+/// own page ([`Workspace::open_this_pc_tab`]).
 fn fresh_tab(
     start: settings::StartLocation,
-    last: Option<PathBuf>,
+    folder: Option<PathBuf>,
     home: PathBuf,
 ) -> Option<Target> {
     use settings::StartLocation;
     match start {
         StartLocation::ThisPc => None,
         StartLocation::HomePage | StartLocation::LastSession => Some(Target::Home),
-        StartLocation::Home => Some(Target::Folder(home)),
-        StartLocation::LastFolder => Some(Target::Folder(last.unwrap_or(home))),
+        StartLocation::Home | StartLocation::LastFolder | StartLocation::Folder => {
+            Some(Target::Folder(folder.unwrap_or(home)))
+        }
     }
 }
 
@@ -499,11 +525,16 @@ pub(crate) fn handle_open(
     let bench = open.bench.map(|mode| Bench::new(mode, open.bench_out));
     // The sender was just started by the user or the shell and passed on its foreground right
     // (instance.rs), which `bring_to_front` makes use of.
+    // The folder handler asks for a window of its own when the shell ran `opennewwindow`, and
+    // Windows runs that for a plain open on some machines: single window mode has the last word
+    // there, at the cost of File Explorer's "Open in new window" giving a tab too (#2300). Arke's
+    // own "Open in new window" and `--new-window` don't come from the handler.
+    let new_window = open.new_window && !(open.from_handler && tab_host(cx).is_some());
     if let Some(page) = open.page {
         // A request that keeps coming back opens nothing more; it counts as handled, or the
         // sender would open a window itself.
         !act_on(cx, &page.target()) || open_target(cx, services, page.target(), &[], None)
-    } else if bench.is_some() || open.new_window {
+    } else if bench.is_some() || new_window {
         open_in_front(cx, services, open.path, bench, started_at, received)
     } else if let Some(path) = open.path {
         // A folder handed over by the shell or another program (#11), or a file it was asked to
@@ -767,30 +798,37 @@ mod tests {
         use settings::StartLocation;
         let home = || PathBuf::from(r"C:\Users\me");
         let last = Some(PathBuf::from(r"C:\last"));
+        let home_folder = home();
         assert_eq!(
-            fresh_tab(StartLocation::HomePage, last.clone(), home()),
+            fresh_tab(StartLocation::HomePage, last.clone(), home_folder.clone()),
             Some(Target::Home)
         );
         assert_eq!(
-            fresh_tab(StartLocation::LastSession, last.clone(), home()),
+            fresh_tab(
+                StartLocation::LastSession,
+                last.clone(),
+                home_folder.clone()
+            ),
             Some(Target::Home)
         );
         assert_eq!(
-            fresh_tab(StartLocation::Home, last.clone(), home()),
-            Some(Target::Folder(home()))
+            fresh_tab(StartLocation::Home, None, home_folder.clone()),
+            Some(Target::Folder(home_folder.clone()))
         );
         assert_eq!(
-            fresh_tab(StartLocation::LastFolder, last, home()),
-            Some(Target::Folder(PathBuf::from(r"C:\last")))
-        );
-        assert_eq!(
-            fresh_tab(StartLocation::LastFolder, None, home()),
-            Some(Target::Folder(home()))
-        );
-        assert_eq!(
-            fresh_tab(StartLocation::ThisPc, None, home()),
+            fresh_tab(StartLocation::ThisPc, None, home_folder.clone()),
             None,
             "This PC opens as its own page"
         );
+        for start in [StartLocation::LastFolder, StartLocation::Folder] {
+            assert_eq!(
+                fresh_tab(start, last.clone(), home_folder.clone()),
+                Some(Target::Folder(PathBuf::from(r"C:\last")))
+            );
+            assert_eq!(
+                fresh_tab(start, None, home_folder.clone()),
+                Some(Target::Folder(home_folder.clone()))
+            );
+        }
     }
 }

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Arke's folder-open COM class (#340): the folder verbs' `DelegateExecute` once it was checked to
 //! work (`arke_core::folder_handler::ARKE_CLSID`).
 //!
@@ -96,8 +100,8 @@ struct FolderOpen {
     new_window: AtomicBool,
     /// What the shell told the object before `Execute`, for the log line: the verb it was made
     /// for, the modifier keys held (`MK_*`) and the show command. Which verb a plain double click
-    /// on the desktop runs differs between Windows builds, and the verb alone decides whether the
-    /// folder gets a window of its own (#2300).
+    /// on the desktop runs differs between Windows builds, so single window mode overrides what
+    /// the verb asks for (`open_request::handle_open`, #2300).
     called_as: Mutex<CalledAs>,
 }
 
@@ -387,6 +391,20 @@ fn open(
         }
         Route::Arke(Target::Folder(path)) => (Some(path), None),
     };
+    // A print server goes to File Explorer too (#2142). Asked beside the hand over below, so that
+    // Arke's window doesn't wait for the server's answer.
+    if let Some(server) = path
+        .clone()
+        .filter(|p| arke_core::net::share_server(p).is_some())
+    {
+        let name = name.to_owned();
+        crate::platform::spawn_thread("print-server", move || {
+            let probe = crate::platform::sys::SystemNetProbe;
+            crate::open_request::hand_over_print_server(&probe, &server, |_| {
+                hand_to_explorer(&name, None);
+            });
+        });
+    }
     // "Show in folder" looks the folder's window up next: the stand-in collects what it selects.
     // Nobody selects anything after "Open in new window".
     if let Some(folder) = path.clone().filter(|p| p.is_absolute() && !new_window) {

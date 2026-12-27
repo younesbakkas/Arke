@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Path string helpers: path bar input, breadcrumbs, file name validation and unique names.
 
 use rust_i18n::t;
@@ -17,6 +21,11 @@ pub fn resolve_input(current: &Path, input: &str) -> Option<PathBuf> {
     }
     if let Some(url) = crate::remote::RemoteUrl::parse_input(trimmed) {
         return Some(url.to_path());
+    }
+    // An address that names no server or device (`mtp://`, `sftp://`) stays as typed, so opening
+    // it says there is nothing there, and no name like it is looked for in this folder (#2443).
+    if crate::remote::names_no_target(trimmed) {
+        return Some(PathBuf::from(trimmed));
     }
     // A place in an archive as Arke writes it. One that can't be read stays as it is: opening it
     // says it isn't there, where a name in this folder would be looked for on the disk.
@@ -841,6 +850,18 @@ mod tests {
         );
         assert_eq!(parent(Path::new("sftp://h/")), None);
         assert_eq!(breadcrumbs(Path::new("https://h/a"))[0].0, "h");
+    }
+
+    /// #2443: a scheme with nothing after it is not a name in the folder shown.
+    #[test]
+    fn resolve_an_address_without_a_target() {
+        for cur in [r"D:\", "sftp://h/home"] {
+            for typed in ["mtp://", "sftp://", " ftp:// ", "https://"] {
+                let resolved = resolve_input(Path::new(cur), typed).expect(typed);
+                assert_eq!(resolved, PathBuf::from(typed.trim()), "{typed} in {cur}");
+                assert_eq!(site_of(&resolved), Site::Unknown, "{typed} in {cur}");
+            }
+        }
     }
 
     #[test]

@@ -29,6 +29,10 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 filter = 'test(=tests::settings_search::every_page_is_searched)'
 slow-timeout = { period = "30s", terminate-after = 3 }
 
+# Lays the pane row out at 86 window widths, each with a selection in two folders.
+[[profile.default.overrides]]
+filter = 'test(=tests::top_bar::the_buttons_fold_by_the_width_alone)'
+slow-timeout = { period = "30s", terminate-after = 3 }
 
 # The UI tests (`tests::`) run real threads beside GPUI's test clock; on a slow, busy CI runner one
 # now and then misses a step. Retry them more before calling the run red.

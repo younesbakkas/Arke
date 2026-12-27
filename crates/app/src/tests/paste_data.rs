@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests for Paste with no files on the clipboard (#675): a picture becomes a `.png` and
 //! text a UTF-8 `.txt` in the folder shown.
 

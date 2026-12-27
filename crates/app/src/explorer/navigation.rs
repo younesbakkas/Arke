@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Where a tab is: going to a folder (or a page), pinned tabs, discs and retries after a
 //! failure, back and forward through history, up, refresh and reload.
 
@@ -9,9 +13,11 @@ use std::time::Duration;
 use arke_core::{History, ListOptions, Location, NavKind, NavPage, Selection};
 use gpui::{App, Context, ScrollStrategy, SharedString, Window};
 
+use super::search_select::Fresh;
 use super::{
     AppEvent, ErrorAction, Explorer, ExplorerEvent, GoBack, GoForward, GoUp, HISTORY_MENU_MAX,
-    PageClosed, PendingNav, Refresh, ToggleExtensions, ToggleHidden, same_folder, spawn_thread,
+    PageClosed, PendingNav, Printers, Refresh, ToggleExtensions, ToggleHidden, same_folder,
+    spawn_thread,
 };
 use crate::settings::SettingsStore;
 
@@ -45,8 +51,15 @@ pub(crate) fn reload_places_of(targets: Vec<PlacesTarget>) {
 }
 
 impl Explorer {
-    /// Path to show right now: the target while navigating, so feedback is immediate.
+    /// Path to show right now: the target while navigating, so feedback is immediate. `None` while
+    /// the pane lists the shelf, which is in no folder.
     pub(crate) fn display_path(&self) -> Option<&Path> {
+        self.kept_path().filter(|_| !self.shows_shelf())
+    }
+
+    /// The folder the pane is on, or would be without the shelf's list over it: what its tab is
+    /// kept by (the session, a closed tab, a tab moved to another window).
+    pub(crate) fn kept_path(&self) -> Option<&Path> {
         self.pending
             .as_ref()
             .map(|p| p.path.as_path())
@@ -64,8 +77,13 @@ impl Explorer {
             .any(|(from, to)| same_folder(from, shortcut) && same_folder(to, here))
     }
 
+    /// The folder listed, which is where a paste, a new folder or a drop goes. `None` while the
+    /// pane lists the shelf.
     pub(crate) fn current_path(&self) -> Option<&Path> {
-        self.model.as_ref().map(|m| m.path.as_path())
+        self.model
+            .as_ref()
+            .filter(|_| !self.shows_shelf())
+            .map(|m| m.path.as_path())
     }
 
     /// Relists if this folder is shown (after another pane changed it on a server).
@@ -103,8 +121,11 @@ impl Explorer {
 
     /// The folder's name for its tab: the folder name (`C:\` for drive roots, the share name for
     /// `\server\share`), the name given to a mapped drive or network place, or a known folder's
-    /// own name wherever it was moved to (#1820).
+    /// own name wherever it was moved to (#1820). The shelf's list is named after the shelf.
     pub(crate) fn folder_title(&self) -> SharedString {
+        if self.shows_shelf() {
+            return t!("shelf.title").into_owned().into();
+        }
         match self.display_path() {
             Some(p) => self
                 .place_name(p)
@@ -171,12 +192,14 @@ impl Explorer {
         self.go_to(path, kind, select, cx);
     }
 
-    /// The pane keeps its folder and `path` is another one.
+    /// The pane keeps its folder and `path` is another one, or it lists the shelf, which every
+    /// folder is outside of.
     pub(super) fn locked_elsewhere(&self, path: &Path) -> bool {
-        self.keeps_folder()
-            && self
-                .display_path()
-                .is_some_and(|here| !same_folder(here, path))
+        self.shows_shelf()
+            || (self.keeps_folder()
+                && self
+                    .display_path()
+                    .is_some_and(|here| !same_folder(here, path)))
     }
 
     /// The pane is pinned and has a folder to keep. One whose folder can't be shown (renamed,
@@ -290,7 +313,20 @@ impl Explorer {
             },
         );
         self.retry_token += 1;
+        // Sent again while it is being listed (hidden items switched), it is the same request.
+        let again =
+            (self.pending.as_ref()).is_some_and(|p| p.kind == kind && same_folder(&p.path, &path));
+        if kind == NavKind::New && !again {
+            self.printers = Printers::HandOver;
+        } else if kind != NavKind::New {
+            self.printers = Printers::Stay;
+        }
         if kind != NavKind::Refresh {
+            // The folder this pane couldn't open yet, tried again (Retry, or its server is back):
+            // the search waiting for it stays, and so does one across the PC, whatever is under it.
+            let keeps_search = (self.search.kept.is_some() || self.search.global)
+                && self.model.is_none()
+                && self.display_path().is_some_and(|p| same_folder(p, &path));
             // Navigated away via the sidebar or a path bar dropdown: drop the path input.
             self.path_bar.editing = false;
             self.clear_suggestions();
@@ -301,9 +337,14 @@ impl Explorer {
             self.notice.text = None;
             self.renaming = None;
             self.awaited.forget();
-            // Filter and search belong to the old folder, and so does a folder comparison.
-            self.reset_filter(cx);
+            // Filter and search belong to the old folder, and so does a folder comparison. The
+            // shelf's list gives way too, to a move the tab can't refuse.
+            self.search.shelf = None;
+            if !keeps_search {
+                self.reset_filter(cx);
+            }
             self.compare = None;
+            self.drop_level_pick();
             self.reset_collapsed_groups();
 
             // So does Quick Look: left open, it would pop up again over the new folder.
@@ -379,6 +420,36 @@ impl Explorer {
             if let Err(e) = shell.reveal_in_explorer(&root, false) {
                 log::info!("open {} in File Explorer: {e}", root.display());
             }
+        });
+    }
+
+    /// The folder asked for is listed: a server without a folder to show may share printers, and
+    /// then File Explorer opens on it (#2758), as for a server opened from another program
+    /// ([`crate::open_request::hand_over_print_server`]). Only then is the server asked again, off
+    /// the UI thread; one with folders is not.
+    pub(super) fn hand_over_printers(&mut self) {
+        if std::mem::replace(&mut self.printers, Printers::Stay) == Printers::Stay {
+            return;
+        }
+        let Some(model) = &self.model else { return };
+        // `print$`, with the drivers, is there with hidden items shown.
+        if !super::view::cells::lists_shares(Some(&model.path))
+            || model.entries.iter().any(|e| !e.name.ends_with('$'))
+        {
+            return;
+        }
+        let Some(probe) = self.services.shell.net_probe() else {
+            return;
+        };
+        let path = model.path.clone();
+        self.ask_shell("print-server", move |shell| {
+            let mut handed = Ok(());
+            crate::open_request::hand_over_print_server(&*probe, &path, |_| {
+                handed = shell
+                    .reveal_in_explorer(&path, false)
+                    .map_err(|e| t!("error.reveal_failed", error = e).into_owned());
+            });
+            handed
         });
     }
 
@@ -505,6 +576,8 @@ impl Explorer {
                         {
                             log::info!("server is back, reopening {}", path.display());
                             this.retry(path.clone(), cx);
+                            // Minutes later, no window of another program comes up on its own.
+                            this.printers = Printers::Stay;
                         }
                     });
                     return;
@@ -568,6 +641,10 @@ impl Explorer {
         }
         let shell = Arc::clone(&self.services.shell);
         let read: crate::net_space::ReadSpace = Arc::new(move |root: &std::path::Path| {
+            // It has none to tell until it is connected, and the list is read again then.
+            if shell.is_drive_unconnected(root) {
+                return None;
+            }
             shell
                 .disk_spaces(std::slice::from_ref(&root.to_path_buf()))
                 .into_iter()
@@ -579,28 +656,6 @@ impl Explorer {
             let spaces = crate::net_space::read_all(&roots, &read, crate::net_space::WAIT);
             if !spaces.is_empty() {
                 let _ = tx.send(AppEvent::DiskSpace(spaces));
-            }
-        });
-    }
-
-    /// Asks, on a thread of its own, which of the drives that gave no free space are locked
-    /// BitLocker drives, for the lock on their icons ([`crate::locked_drives`], #623). The drive
-    /// list itself never waits for it.
-    pub(crate) fn refresh_locked_drives(&self) {
-        let roots = crate::locked_drives::candidates(&self.places);
-        if roots.is_empty() {
-            return;
-        }
-        let shell = Arc::clone(&self.services.shell);
-        let tx = self.events_tx.clone();
-        spawn_thread("locked-drives", move || {
-            let mut changed = false;
-            for root in roots {
-                let locked = shell.is_drive_locked(&root);
-                changed |= crate::locked_drives::set(&root, locked);
-            }
-            if changed {
-                let _ = tx.send(AppEvent::LockedDrivesChanged);
             }
         });
     }
@@ -637,7 +692,7 @@ impl Explorer {
 
     /// Folders were renamed (here, or in another program): a pane showing one, or something under
     /// it, follows to the new path, and so do its Back and Forward entries.
-    /// A folder that was deleted sends no such notice and keeps today's error page.
+    /// A folder that was deleted sends another notice ([`Self::relist_if_gone`]).
     pub(crate) fn follow_renames(
         &mut self,
         renames: &crate::workspace::Renames,
@@ -660,9 +715,7 @@ impl Explorer {
         self.go_to(arke_core::site::canonical(new), kind, select, cx);
     }
 
-    /// The drive this pane was on is gone: opens `home` with nothing of the old folder left, no
-    /// way back to it in the history.
-    /// An operation took `gone` away (deleted, or moved elsewhere): if this pane shows one of them
+    /// An operation, here or in another program, took `gone` away (deleted, or moved elsewhere): if this pane shows one of them
     /// or a folder inside one, it lists its folder again, which finds it gone and goes up to the
     /// nearest folder still there (`Self::ask_if_gone`). Its own watcher can't say: on Windows it
     /// stops with an error when the folder it watches is deleted.
@@ -675,6 +728,8 @@ impl Explorer {
         }
     }
 
+    /// The drive this pane was on is gone: opens `home` with nothing of the old folder left, no
+    /// way back to it in the history.
     pub(crate) fn leave_removed_drive(&mut self, home: PathBuf, cx: &mut Context<Self>) {
         self.navigate_unlocked(home, NavKind::New, cx);
         if let Some(pending) = self.pending.as_mut() {
@@ -927,6 +982,11 @@ impl Explorer {
         crate::media::MediaStore::reread_icons(cx);
         self.media
             .update(cx, |media, cx| media.refresh_status_overlays(cx));
+        if self.shows_shelf() {
+            self.list_shelf(Fresh::Changed, cx);
+            self.recheck_shelf(cx);
+            return;
+        }
         self.revisit_cloud_folder();
         self.reload(cx);
         // Once the listing lands, the list shows it was refreshed (#612).
@@ -980,6 +1040,10 @@ impl Explorer {
     }
 
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
+        // The folder under the shelf's list isn't shown.
+        if self.shows_shelf() {
+            return;
+        }
         // Navigation in flight: resend it (e.g. when toggling hidden files) instead of refreshing
         // the old folder.
         if let Some((path, kind, select)) = self

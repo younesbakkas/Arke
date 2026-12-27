@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Where [`crate::fs::RealFs`] calls Win32 directly instead of going through std and notify:
 //!
 //! - [`DirWatcher`]: `ReadDirectoryChangesW` on one folder, waiting with no timeout. notify 8.2
@@ -10,9 +14,10 @@
 //!   [`Change`]s ask for `ReadDirectoryChangesExW`'s extended records, which carry each item's
 //!   size, times and attributes, so nothing has to be stat'ed; where the file system doesn't have
 //!   them (Windows 10 before 1709, FAT, most file servers) the call fails and that watch reads
-//!   plain records instead. A file server that takes the request and then answers in another
-//!   layout or refuses it (a NAS, #536) gets one relist, and plain records from then on, in that
-//!   watch and every later one on the volume.
+//!   plain records instead. One that takes the request and then answers in another layout or fails
+//!   it (a NAS, #536; a local drive, #2418) gets one relist, and plain records from then on, in
+//!   that watch and every later one on the volume. On the network they are asked for only on
+//!   Windows' own shares ([`share`]).
 //! - [`scan_sizes`]: one directory read for the folder size walk, with `FindFirstFileExW` (basic
 //!   info, large fetch) and no allocation per file.
 //! - [`read_dir`]: folder listings, the same entries as std's but fetched in large batches (one
@@ -23,6 +28,7 @@
 
 mod by_handle;
 pub mod check;
+pub(crate) mod share;
 
 use crate::wide;
 use std::collections::HashMap;
@@ -139,29 +145,36 @@ enum Records {
 }
 
 impl Records {
-    /// What a new watch of `root` asks for first: plain records where extended ones turned out
-    /// unusable on its volume before ([`plain_only`]).
-    fn first(sink: &Sink, root: &Path) -> Self {
-        if matches!(sink, Sink::Paths(_)) {
-            return Self::Plain;
-        }
-        let volume = volume_of(root);
-        if plain_only().lock().contains(&volume) {
+    /// What a new watch of `root` asks for first: plain records where extended ones may not be
+    /// asked for (`allowed`, [`may_ask_extended`]) or turned out unusable on its volume before
+    /// ([`plain_only`]).
+    fn first(sink: &Sink, root: &Path, allowed: impl FnOnce() -> bool) -> Self {
+        if matches!(sink, Sink::Paths(_))
+            || !allowed()
+            || plain_only().lock().contains(&volume_of(root))
+        {
             Self::Plain
         } else {
             Self::Extended { confirmed: false }
         }
     }
 
-    /// Whether a read that failed with Win32 error `code` means this watch's file system (or this
-    /// Windows) has no extended records, so it should read plain ones instead. Also after extended
-    /// reads came back: a file server that took them at first and then refuses them (#536) would
-    /// otherwise stop the watch. A folder that is really gone fails the plain reads too.
-    fn falls_back(self, code: u32) -> bool {
-        /// `ERROR_INVALID_FUNCTION`, `ERROR_NOT_SUPPORTED`, `ERROR_INVALID_PARAMETER`,
-        /// `ERROR_CALL_NOT_IMPLEMENTED`, `ERROR_INVALID_LEVEL`.
-        const UNSUPPORTED: [u32; 5] = [1, 50, 87, 120, 124];
-        matches!(self, Self::Extended { .. }) && UNSUPPORTED.contains(&code)
+    /// Whether plain records are worth trying after a read failed: always when it asked for
+    /// extended ones and the folder is still there (`there`, [`Slot::is_there`]). Which error says
+    /// that they are the reason depends on the file system: some take them at first and refuse them
+    /// later (#536), and a local drive answered "the supplied user buffer is not valid" (#2418).
+    fn falls_back(self, there: Option<bool>) -> bool {
+        matches!(self, Self::Extended { .. }) && there == Some(true)
+    }
+}
+
+/// Whether the folder `path`, open as `dir`, may be asked for extended records at all: on this PC,
+/// and on the network only where Windows' own file sharing answers ([`share`]).
+fn may_ask_extended(path: &Path, dir: &Handle, network: bool) -> bool {
+    if network {
+        share::is_windows_share(path)
+    } else {
+        !share::leads_elsewhere(dir)
     }
 }
 
@@ -253,14 +266,16 @@ impl DirWatcher {
     pub(crate) fn start(path: &Path, recursive: bool, sink: Sink) -> io::Result<Self> {
         static NEXT_KEY: AtomicUsize = AtomicUsize::new(COMMAND_KEY + 1);
         let dir = open_dir(path)?;
-        let port = Port::get(is_network(path))?;
+        let network = is_network(path);
+        let port = Port::get(network)?;
         let key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
         // SAFETY: both handles are alive; reads on `dir` now complete to the port under `key`.
         unsafe { CreateIoCompletionPort(*dir.0, Some(*port.handle.0), key, 0) }?;
         let (done_tx, done) = flume::bounded(1);
         let (ready_tx, ready) = flume::bounded(1);
         let slot = Slot {
-            records: Records::first(&sink, path),
+            records: Records::first(&sink, path, || may_ask_extended(path, &dir, network)),
+            read_extended: read_changes_ex(),
             key,
             dir,
             root: path.to_path_buf(),
@@ -472,6 +487,8 @@ struct Slot {
     recursive: bool,
     sink: Sink,
     records: Records,
+    /// `ReadDirectoryChangesExW`, where Windows has it.
+    read_extended: Option<ReadChangesEx>,
     /// The read's OVERLAPPED and buffer, on the heap so they stay put while the kernel has them.
     overlapped: Box<OVERLAPPED>,
     /// u32s: the buffer must be DWORD-aligned.
@@ -491,7 +508,7 @@ impl Slot {
     /// Issues the first read: extended records if asked for and available, else plain ones.
     fn start(&mut self) -> io::Result<()> {
         let issued = match self.issue() {
-            Err(err) if self.records.falls_back(win32_code(&err)) => {
+            Err(err) if self.records.falls_back(self.is_there()) => {
                 log::debug!(
                     "no extended change records for {} ({err}), reading plain ones",
                     self.root.display()
@@ -523,7 +540,7 @@ impl Slot {
                     None,
                 )
             },
-            Records::Extended { .. } => match read_changes_ex() {
+            Records::Extended { .. } => match self.read_extended {
                 // SAFETY: as above; the arguments are those of ReadDirectoryChangesW plus the
                 // information class.
                 Some(read) => unsafe {
@@ -586,49 +603,61 @@ impl Slot {
             )
         };
         let before = self.records;
-        let mut refused = None;
         let read = match result {
             // The buffer overflowed: the changes are lost, the folder has to be listed again.
             Ok(()) if bytes == 0 => Read::Rescan,
             Ok(()) => self.parse(bytes as usize),
             Err(err) if err.code() == ERROR_NOTIFY_ENUM_DIR.to_hresult() => Read::Rescan,
             Err(err) if err.code() == ERROR_OPERATION_ABORTED.to_hresult() => return false,
-            // Extended records refused only now: changes since the last read may be lost.
-            Err(err) if self.records.falls_back(win32_code(&err)) => {
-                self.records = Records::Plain;
-                refused = Some(err);
-                Read::Rescan
-            }
-            Err(err) => {
-                // Logged where a reporter's log shows it: changes there go unseen from now on.
-                log::info!("stopped watching {}: {err}", self.root.display());
-                self.tell_if_deleted();
-                return false;
-            }
+            Err(err) => return self.failed(port, &err),
         };
-        if let Records::Extended { confirmed } = before
-            && self.records == Records::Plain
-            && let Err(err) = self.switch_to_plain(port, confirmed, refused.as_ref())
-        {
+        if before != Records::Plain && self.records == Records::Plain {
+            // Read, but not as extended records.
+            let switched = self.switch_to_plain(port, before, "unreadable records");
             self.deliver(read);
-            log::info!("stopped watching {}: {err}", self.root.display());
-            return false;
+            if let Err(err) = &switched {
+                log::info!("stopped watching {}: {err}", self.root.display());
+            }
+            return switched.is_ok();
         }
         // The records are copied out, so the buffer can take the next ones while they're handled.
         let issued = self.issue();
         self.deliver(read);
-        if let Err(err) = issued {
-            log::info!("stopped watching {}: {err}", self.root.display());
-            self.tell_if_deleted();
-            return false;
+        match issued {
+            Ok(()) => true,
+            Err(err) => self.failed(port, &err),
         }
-        true
     }
 
-    /// Watching stopped: if it is because the folder itself is being deleted (its delete waits
-    /// only for handles like this one), the owner is told to list it again, which finds it gone.
-    /// Otherwise it would keep showing the list of a folder that is no more, and never hear of it.
-    fn tell_if_deleted(&self) {
+    /// A read failed with `err`, or the next one couldn't be issued. Returns whether watching goes
+    /// on, with plain records ([`Records::falls_back`]); the folder is listed again then, since
+    /// changes since the last read may be lost.
+    ///
+    /// Where it stops because the folder itself is being deleted (its delete waits only for handles
+    /// like this one), the owner is told to list it again too, which finds it gone. Otherwise it
+    /// would keep showing the list of a folder that is no more, and never hear of it.
+    fn failed(&mut self, port: &Handle, err: &windows::core::Error) -> bool {
+        let there = self.is_there();
+        if self.records.falls_back(there)
+            && self
+                .switch_to_plain(port, self.records, &err.to_string())
+                .is_ok()
+        {
+            self.deliver(Read::Rescan);
+            return true;
+        }
+        // Logged where a reporter's log shows it: changes there go unseen from now on.
+        log::info!("stopped watching {}: {err}", self.root.display());
+        if there == Some(false) {
+            log::info!("{} is being deleted", self.root.display());
+            self.deliver(Read::Rescan);
+        }
+        false
+    }
+
+    /// Whether the watched folder is there: not once it is being deleted. `None` when its handle
+    /// doesn't answer any more (the drive is gone, the server doesn't answer).
+    fn is_there(&self) -> Option<bool> {
         let mut info = FILE_STANDARD_INFO::default();
         // SAFETY: `dir` is an open handle; `info` is a FILE_STANDARD_INFO of the size passed.
         let read = unsafe {
@@ -639,42 +668,34 @@ impl Slot {
                 size_of::<FILE_STANDARD_INFO>() as u32,
             )
         };
-        if read.is_ok() && info.DeletePending {
-            log::info!("{} is being deleted", self.root.display());
-            self.deliver(Read::Rescan);
-        }
+        read.is_ok().then_some(!info.DeletePending)
     }
 
-    /// Extended records turned out unusable here after a read with them was taken (`confirmed`
-    /// if one came back readable; `refused` the error if the file system refused them now rather
-    /// than answering in another layout): plain records from now on, on a new handle (the kernel
-    /// may keep queuing the old one's changes in the extended layout, and plain records are read
-    /// without such checks), and for the later watches of this volume. Logged, once per watch,
-    /// so a reporter's log shows it.
-    fn switch_to_plain(
-        &mut self,
-        port: &Handle,
-        confirmed: bool,
-        refused: Option<&windows::core::Error>,
-    ) -> io::Result<()> {
-        let why = refused.map_or_else(|| "unreadable records".to_owned(), ToString::to_string);
-        let after = if confirmed {
+    /// Extended records turned out unusable here after a read with them was taken (`why`: the
+    /// error, or that the answer was in another layout; `before`: whether one came back readable):
+    /// the next read is one of plain records, on a new handle (the kernel may keep queuing the old
+    /// one's changes in the extended layout, and plain records are read without such checks). Where
+    /// that works, the later watches of this volume read them too. Logged, once per watch, so a
+    /// reporter's log shows it.
+    fn switch_to_plain(&mut self, port: &Handle, before: Records, why: &str) -> io::Result<()> {
+        let dir = open_dir(&self.root)?;
+        // SAFETY: both handles are alive; reads on `dir` complete to the port under this watch's
+        // key, as those on the old handle did.
+        unsafe { CreateIoCompletionPort(*dir.0, Some(*port.0), self.key, 0) }?;
+        // No read is pending on the old handle (its last one came back): closing it is safe.
+        self.dir = dir;
+        self.records = Records::Plain;
+        self.issue()?;
+        let after = if before == (Records::Extended { confirmed: true }) {
             " after readable ones"
         } else {
             ""
         };
         log::info!(
-            "extended change records unusable for {} ({why}{after}): plain ones from now on",
+            "extended change records unusable ({why}{after}), plain ones from now on: {}",
             self.root.display()
         );
-        let volume = volume_of(&self.root);
-        plain_only().lock().insert(volume);
-        let dir = open_dir(&self.root)?;
-        // SAFETY: both handles are alive; reads on `dir` complete to the port under this watch's
-        // key, as those on the old handle did.
-        unsafe { CreateIoCompletionPort(*dir.0, Some(*port.0), self.key, 0) }?;
-        // No read is pending on the old handle (this one just came back): closing it is safe.
-        self.dir = dir;
+        plain_only().lock().insert(volume_of(&self.root));
         Ok(())
     }
 
@@ -1069,6 +1090,7 @@ fn entry_of(data: &WIN32_FIND_DATAW, text: &mut Vec<u8>) -> Option<Entry> {
         size: (u64::from(data.nFileSizeHigh) << 32) | u64::from(data.nFileSizeLow),
         modified: ticks(data.ftLastWriteTime),
         created: ticks(data.ftCreationTime),
+        changed: 0,
     }
     .entry(text)
 }
@@ -1084,6 +1106,8 @@ struct Listed<'a> {
     /// FILETIMEs.
     modified: u64,
     created: u64,
+    /// 0 where it isn't told: by `FindFirstFileExW`, and by file systems that don't keep it.
+    changed: u64,
 }
 
 impl Listed<'_> {
@@ -1123,7 +1147,12 @@ impl Listed<'_> {
                 time(self.modified),
                 self.attributes,
             )
-            .with_created(time(self.created)),
+            .with_created(time(self.created))
+            .with_changed(if self.changed == 0 {
+                None
+            } else {
+                time(self.changed)
+            }),
         )
     }
 }
@@ -1799,37 +1828,151 @@ mod tests {
         assert!(extended_records(&plain).is_none());
     }
 
-    /// Watches that want described changes ask for extended records first, and read plain ones
-    /// when that fails as unsupported, also after extended reads came back (#536); nothing else
-    /// falls back.
+    /// Watches that want described changes ask for extended records first where they may, and read
+    /// plain ones when that fails with the folder still there, also after extended reads came back
+    /// (#536). A folder that is gone, or that nothing is heard of, is a real failure.
     #[test]
-    fn extended_records_fall_back_only_when_unsupported() {
+    fn extended_records_fall_back_while_the_folder_is_there() {
         let paths = Sink::Paths(Arc::new(Box::new(|_| {}) as WatchCallback));
         let changes = Sink::Changes(Arc::new(Box::new(|_| {}) as ChangeCallback));
         let root = Path::new(r"C:\w");
-        assert_eq!(Records::first(&paths, root), Records::Plain);
-        let fresh = Records::first(&changes, root);
+        assert_eq!(Records::first(&paths, root, || true), Records::Plain);
+        let fresh = Records::first(&changes, root, || true);
         assert_eq!(fresh, Records::Extended { confirmed: false });
-        let confirmed = Records::Extended { confirmed: true };
-        // Invalid function (FAT, old Windows), not supported, invalid parameter or level.
-        for code in [1, 50, 87, 120, 124] {
-            assert!(fresh.falls_back(code), "{code}");
-            assert!(
-                confirmed.falls_back(code),
-                "{code} after extended reads worked"
-            );
-            assert!(
-                !Records::Plain.falls_back(code),
-                "{code} with plain records"
-            );
+        for records in [fresh, Records::Extended { confirmed: true }] {
+            assert!(records.falls_back(Some(true)));
+            assert!(!records.falls_back(Some(false)), "being deleted");
+            assert!(!records.falls_back(None), "no answer");
         }
-        // Access denied, folder gone, network errors: a real failure, as with plain records.
-        for code in [5, 2, 3, 53, 64, 1117] {
-            assert!(!fresh.falls_back(code), "{code}");
-            assert!(!confirmed.falls_back(code), "{code}");
+        assert!(!Records::Plain.falls_back(Some(true)));
+    }
+
+    /// #2517: a network folder is never asked for extended records before its share is known to be
+    /// one of Windows' own, not even to see whether they fail. A network client's driver that
+    /// doesn't know them stopped Windows.
+    #[test]
+    fn an_unknown_share_gets_plain_records_only() {
+        let changes = Sink::Changes(Arc::new(Box::new(|_| {}) as ChangeCallback));
+        let here = tempfile::tempdir().unwrap();
+        let dir = open_dir(here.path()).unwrap();
+        let root = Path::new(r"\\arke-2517\vol\docs");
+        assert!(is_network(root));
+        let first = |path: &Path, network| {
+            Records::first(&changes, path, || may_ask_extended(path, &dir, network))
+        };
+        assert_eq!(first(root, true), Records::Plain);
+        assert_eq!(
+            first(here.path(), false),
+            Records::Extended { confirmed: false },
+            "a local folder as before"
+        );
+    }
+
+    /// #2418: extended reads that start to fail with an error nobody lists, on a local drive with
+    /// the folder still there: the folder is relisted once and watched on.
+    #[test]
+    fn a_watch_goes_on_when_extended_reads_start_to_fail() {
+        use windows::Win32::Foundation::{ERROR_INVALID_USER_BUFFER, SetLastError};
+        /// How many reads were asked for: the first is Windows', the others fail.
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "system" fn fails_later(
+            dir: HANDLE,
+            buf: *mut core::ffi::c_void,
+            len: u32,
+            tree: i32,
+            filter: u32,
+            read: *mut u32,
+            overlapped: *mut OVERLAPPED,
+            routine: *const core::ffi::c_void,
+            class: i32,
+        ) -> i32 {
+            if READS.fetch_add(1, Ordering::Relaxed) == 0 {
+                let windows = read_changes_ex().expect("Windows has it");
+                // SAFETY: the caller's arguments, as they came.
+                return unsafe {
+                    windows(
+                        dir, buf, len, tree, filter, read, overlapped, routine, class,
+                    )
+                };
+            }
+            // SAFETY: only sets this thread's last error.
+            unsafe { SetLastError(ERROR_INVALID_USER_BUFFER) };
+            0
         }
-        let missing = windows::core::Error::from_hresult(windows::core::HRESULT::from_win32(1));
-        assert!(fresh.falls_back(win32_code(&missing)));
+        let here = tempfile::tempdir().unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let on_change: ChangeCallback = Box::new(move |event| {
+            let _ = tell.send(match event {
+                ChangeEvent::Rescan => None,
+                ChangeEvent::Changed(changes) => Some(
+                    changes
+                        .iter()
+                        .map(|c| c.path().to_path_buf())
+                        .collect::<Vec<_>>(),
+                ),
+            });
+        });
+        // A port of its own: what it remembers of the volume is undone below.
+        // SAFETY: a new port, not tied to any file yet.
+        let port = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, None, 0, 1) }.unwrap();
+        // SAFETY: a new port that only this test holds.
+        let port = unsafe { Handle::new(port) };
+        let dir = open_dir(here.path()).unwrap();
+        // SAFETY: both handles are alive.
+        unsafe { CreateIoCompletionPort(*dir.0, Some(*port.0), 7, 0) }.unwrap();
+        let mut slot = Slot {
+            records: Records::Extended { confirmed: false },
+            read_extended: Some(fails_later),
+            key: 7,
+            dir,
+            root: here.path().to_path_buf(),
+            recursive: false,
+            sink: Sink::Changes(Arc::new(on_change)),
+            overlapped: Box::default(),
+            buf: vec![0u32; BUF_BYTES / 4],
+            pending: false,
+            stopping: false,
+            done: flume::bounded(1).0,
+        };
+        slot.start().unwrap();
+        // Until the pending read comes back.
+        let read_back = || {
+            let (mut bytes, mut key) = (0u32, 0usize);
+            let mut overlapped: *mut OVERLAPPED = std::ptr::null_mut();
+            // SAFETY: the out pointers are valid for the call.
+            unsafe {
+                GetQueuedCompletionStatus(
+                    *port.0,
+                    &raw mut bytes,
+                    &raw mut key,
+                    &raw mut overlapped,
+                    20_000,
+                )
+            }
+            .unwrap();
+        };
+        let next = |slot: &mut Slot| {
+            read_back();
+            slot.pending = false;
+            slot.completed(&port)
+        };
+        std::fs::write(here.path().join("one.txt"), "1").unwrap();
+        assert!(next(&mut slot), "the watch goes on");
+        assert_eq!(slot.records, Records::Plain);
+        assert!(told.recv().unwrap().is_some(), "the first change");
+        assert_eq!(told.recv().unwrap(), None, "the folder is listed again");
+        let two = here.path().join("two.txt");
+        std::fs::write(&two, "2").unwrap();
+        assert!(next(&mut slot));
+        assert!(
+            told.recv()
+                .unwrap()
+                .is_some_and(|paths| paths.contains(&two))
+        );
+        assert!(plain_only().lock().remove(&volume_of(here.path())));
+        // The pending read ends before its buffer does.
+        slot.cancel();
+        read_back();
     }
 
     /// A file server that takes the request for extended records and answers in another layout
@@ -1870,14 +2013,14 @@ mod tests {
         let changes = Sink::Changes(Arc::new(Box::new(|_| {}) as ChangeCallback));
         let other = Path::new(r"\\nas-536\other");
         assert_eq!(
-            Records::first(&changes, other),
+            Records::first(&changes, other, || true),
             Records::Extended { confirmed: false }
         );
         plain_only().lock().insert(volume_of(root));
         let later = Path::new(r"\\NAS-536\Share\docs\sub");
-        assert_eq!(Records::first(&changes, later), Records::Plain);
+        assert_eq!(Records::first(&changes, later, || true), Records::Plain);
         assert_eq!(
-            Records::first(&changes, other),
+            Records::first(&changes, other, || true),
             Records::Extended { confirmed: false }
         );
         plain_only().lock().remove(&volume_of(root));

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Everything in an archive as a tree (`read_tree`, #515): the same from every format, with what
 //! can't be taken out left out and counted.
 

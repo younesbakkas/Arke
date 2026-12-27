@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Background service for global search: load cache, rebuild in the background, watch recursively.
 //!
 //! - **Startup**: load the saved index first (a few hundred ms) so queries work right away. If it
@@ -15,7 +19,9 @@
 //!   before they are stat'ed, by the same rules the build goes by (#2009).
 //! - **Rebuild**: when too many changes arrive at once or watch events are lost (buffer overflow);
 //!   each one logs its [`Rebuild`] reason. Records already reflected in the new index are dropped
-//!   afterwards.
+//!   afterwards. Many changes at once count only when the last rebuild is long enough ago for what
+//!   it took (1% of the time, as merges): what changed while one ran arrives at once when it ends,
+//!   and is recorded into the new index instead of starting the next.
 //! - **Roots that can't be listed** (#1499): the others are indexed and saved without them. One
 //!   there is no permission for stays empty; one that is only away keeps what the index had of it
 //!   and is looked at again later. The saved index still names every root, so leaving one out
@@ -45,7 +51,7 @@
 //!
 //! Dropping the service stops it: walks end early and watches are removed.
 
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Mutex, RwLock, RwLockWriteGuard};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -323,7 +329,7 @@ pub enum Rebuild {
     /// This many changes recorded since the build (folded in by a merge, not walked).
     OverlayFull(usize),
     /// This many changes arrived at once (e.g. replaying a long absence): more than twice what
-    /// makes a merge due ([`merge_policy::burst_limit`]).
+    /// makes a merge due ([`merge_policy::burst_limit`]), long after the last rebuild.
     TooManyChanges(usize),
     /// A folder moved in holds more than this many items (the same limit).
     LargeMoveIn(usize),
@@ -373,8 +379,12 @@ struct Shared {
     /// The changes since the installed index was built, over it: made again for each index
     /// installed ([`Shared::install`]). Searches clone the `Arc`; the thread that records
     /// changes changes it in place through [`Arc::make_mut`] (a copy only while a search holds
-    /// it).
+    /// it). Written to through [`Shared::delta_mut`], which keeps `counted`.
     delta: RwLock<Option<Arc<Delta>>>,
+    /// Items searchable now ([`IndexStatus::count`]), `None` before the first index: noted by
+    /// each change of the delta as it lets go of its lock, so the status never waits for that
+    /// lock. It can be held for long: recording reads the mapped index, at low I/O priority.
+    counted: Mutex<Option<usize>>,
     /// While a merge or a rebuild makes the next index: the changes recorded meanwhile, by path,
     /// to record again into the new index's delta once it is installed (ids of the old one mean
     /// nothing there).
@@ -426,6 +436,10 @@ struct Shared {
     gap_rebuilds: Mutex<Vec<Instant>>,
     /// Reason of the last rebuild started.
     last_rebuild: Mutex<Option<Rebuild>>,
+    /// When the last rebuild ended and what it took; one that runs, or was asked for, counts as
+    /// taking forever. Many changes at once are only a reason for the next one once its
+    /// share of time has come ([`Shared::burst_limit`]).
+    last_build: Mutex<Option<(Instant, Duration)>>,
     /// Folding the delta into the index ([`Shared::merge`]): not a walk, no progress to show.
     merging: AtomicBool,
     /// Merges done so far.
@@ -613,6 +627,40 @@ impl SkippedChanges {
     }
 }
 
+/// The items searchable with `delta`: its index's, less what was taken out since the build
+/// (removed, changed, or in folders left out since), plus its own (new, and copies of the changed
+/// ones). `None` without one.
+fn items_with(delta: Option<&Arc<Delta>>) -> Option<usize> {
+    delta.map(|d| d.main().live_len() + d.live_len())
+}
+
+/// The delta to change ([`Shared::delta_mut`]): its lock, and the count of items noted as it is
+/// let go ([`Shared::counted`]).
+struct DeltaMut<'a> {
+    delta: RwLockWriteGuard<'a, Option<Arc<Delta>>>,
+    counted: &'a Mutex<Option<usize>>,
+}
+
+impl std::ops::Deref for DeltaMut<'_> {
+    type Target = Option<Arc<Delta>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.delta
+    }
+}
+
+impl std::ops::DerefMut for DeltaMut<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.delta
+    }
+}
+
+impl Drop for DeltaMut<'_> {
+    fn drop(&mut self) {
+        *self.counted.lock() = items_with(self.delta.as_ref());
+    }
+}
+
 /// A step of the work that holds `building` (the start, a build, a merge, an alignment) and when
 /// it began ([`Shared::step`]).
 struct Step {
@@ -645,6 +693,21 @@ const STEP_WATCH: Duration = Duration::from_secs(5);
 const STEP_WATCH: Duration = Duration::from_millis(50);
 
 impl Shared {
+    /// The delta, locked to change it.
+    fn delta_mut(&self) -> DeltaMut<'_> {
+        DeltaMut {
+            delta: self.delta.write(),
+            counted: &self.counted,
+        }
+    }
+
+    /// Counts the items again after some were taken out of the index itself.
+    fn count_items(&self) {
+        let delta = self.delta.read();
+        *self.counted.lock() = items_with(delta.as_ref());
+        drop(delta);
+    }
+
     /// Notes the step the work holding the index is at, logged at debug level: the last one
     /// logged is where a start or a build stopped.
     fn step(&self, what: &'static str) {
@@ -723,6 +786,7 @@ impl IndexService {
             opts,
             index: RwLock::new(None),
             delta: RwLock::new(None),
+            counted: Mutex::new(None),
             replay: Mutex::new(None),
             unsaved: Mutex::new(delta_log::Unsaved::default()),
             progress,
@@ -747,6 +811,7 @@ impl IndexService {
             looking: AtomicBool::new(false),
             gap_rebuilds: Mutex::new(Vec::new()),
             last_rebuild: Mutex::new(None),
+            last_build: Mutex::new(None),
             merging: AtomicBool::new(false),
             merges: std::sync::atomic::AtomicU64::new(0),
             last_merge: Mutex::new(None),
@@ -900,19 +965,10 @@ impl IndexService {
         Self { shared }
     }
 
-    /// Current status for display; cheap, fine on the UI thread.
+    /// Current status for display; cheap, fine on the UI thread: it waits for neither the index's
+    /// lock nor the delta's.
     pub fn status(&self) -> IndexStatus {
-        // Less what was taken out since the build (removed, changed, or in folders left out
-        // since), plus what the delta has (new, and copies of the changed ones).
-        // One lock at a time: installing an index takes the delta's, then the index's.
-        let main = self.shared.index.read().as_ref().map(|i| i.live_len());
-        let recorded = self
-            .shared
-            .delta
-            .read()
-            .as_ref()
-            .map_or(0, |d| d.live_len());
-        let count = main.map(|n| n + recorded);
+        let count = *self.shared.counted.lock();
         let scanning = (self.shared.building.load(Ordering::Relaxed)
             && !self.shared.merging.load(Ordering::Relaxed))
         .then(|| self.shared.progress.scanned.load(Ordering::Relaxed));

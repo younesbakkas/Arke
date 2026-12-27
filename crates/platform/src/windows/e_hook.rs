@@ -1,6 +1,10 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Win+E where Windows no longer asks the registration (#34).
 //!
-//! "Win+E and the File Explorer icon open Arke too" registers Arke for the `opennewwindow` verb of
+//! "Win+E opens Arke too" registers Arke for the `opennewwindow` verb of
 //! `{52205fd8-...}` (`folder_handler.rs`). Since late 2026 Windows rolls out a "direct launch"
 //! path for Win+E: `explorer.exe` hands the key straight to a window File Explorer registered in
 //! `HKCU\...\Explorer\SessionInfo\<session>\DirectLaunchHandlers` (`microsoft.windows.explorer`)
@@ -56,19 +60,12 @@ use std::time::{Duration, Instant};
 
 use arke_core::wide;
 use parking_lot::Mutex;
-use windows::Win32::Foundation::{
-    ERROR_SUCCESS, HANDLE, LPARAM, LRESULT, WAIT_EVENT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
-};
+use windows::Win32::Foundation::{ERROR_SUCCESS, LPARAM, LRESULT, WAIT_FAILED, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME,
-    RRF_RT_ANY, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW,
-};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_ANY, RegGetValueW};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::SystemInformation::GetTickCount;
-use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcessId, INFINITE, SetEvent, WaitForMultipleObjects,
-};
+use windows::Win32::System::Threading::{GetCurrentProcessId, SetEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
@@ -79,6 +76,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
 };
 use windows::core::{Owned, PCWSTR};
+
+use super::reg_watch::{Event, RegistryWatch, Watched};
 
 const VK_E: u16 = 0x45;
 const VK_LWIN: u16 = 0x5B;
@@ -791,7 +790,7 @@ pub fn set_wanted(wanted: bool) {
 /// subkeys), else the session's key, else `SessionInfo`, both with their subkeys so the key
 /// appearing below is heard. Each is tried in turn when the watch is armed, since a key that
 /// doesn't exist can't be watched.
-fn watch_candidates(session: &str) -> [(String, bool); 3] {
+fn watch_candidates(session: &str) -> [Watched; 3] {
     [
         (handlers_key(session), false),
         (format!(r"{SESSION_INFO}\{session}"), true),
@@ -799,111 +798,37 @@ fn watch_candidates(session: &str) -> [(String, bool); 3] {
     ]
 }
 
-/// Opens the first of `watch_candidates` that exists, for notifications, and asks Windows to set
-/// `changed` when it or what is below it (as the candidate says) changes. One notice per request:
-/// the caller asks again after each. `None` when none exists or Windows refuses.
-fn arm(session: &str, changed: &Event) -> Option<Owned<HKEY>> {
-    for (path, subtree) in watch_candidates(session) {
-        let path = wide(path);
-        let mut handle = HKEY::default();
-        // SAFETY: the path is NUL-terminated and outlives the call; the out pointer is valid.
-        let opened = unsafe {
-            RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                PCWSTR(path.as_ptr()),
-                None,
-                KEY_NOTIFY,
-                &raw mut handle,
-            )
-        };
-        if opened != ERROR_SUCCESS {
-            continue;
-        }
-        // SAFETY: RegOpenKeyExW opened a new key that only this holds; Owned closes it once.
-        let key = unsafe { Owned::new(handle) };
-        // SAFETY: the key is open for notifications and the event outlives it (the caller keeps
-        // both for the wait); asynchronous, so it returns at once.
-        let asked = unsafe {
-            RegNotifyChangeKeyValue(
-                *key,
-                subtree,
-                REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET,
-                Some(*changed.0),
-                true,
-            )
-        };
-        if asked == ERROR_SUCCESS {
-            return Some(key);
-        }
-    }
-    None
-}
-
-/// The watch thread: wakes when the registry says the direct launch state may have changed and
-/// sends `tx` a request to read it again, and sleeps otherwise.
-fn watch_registry(stop: &Event, tx: &flume::Sender<()>) {
-    let session = session().to_string();
-    let Some(changed) = Event::new(false) else {
-        return;
-    };
-    let mut was_changed = false;
-    loop {
-        // Armed again before the request goes out, so a change after the read it asks for is
-        // heard too. The key is opened anew each time: one deleted and made again (Explorer
-        // restarting) is not the key the last request was for.
-        let key = arm(&session, &changed);
-        if was_changed {
-            // Ignored: a request is already waiting when the queue is full.
-            let _ = tx.try_send(());
-        }
-        let handles = [*stop.0, *changed.0];
-        let watched = if key.is_some() {
-            &handles[..]
-        } else {
-            &handles[..1]
-        };
-        // SAFETY: both handles are events that the caller and this thread keep open.
-        let woke = unsafe { WaitForMultipleObjects(watched, false, INFINITE) };
-        if woke != WAIT_EVENT(WAIT_OBJECT_0.0 + 1) {
-            // Stopped, or the wait failed: either way nothing is left to wait for.
-            return;
-        }
-        was_changed = true;
-    }
-}
-
 /// Follows the state [`direct_launch_active`] reads without a timer: the registry tells when
 /// Windows changes it, and so does Explorer restarting (the taskbar is created again, which is
 /// when Windows rewrites it). Each of those sends a request on the channel given to
 /// [`Self::start`]; the one who gets it reads the state. Dropping this ends the thread.
 pub struct DirectLaunchWatch {
-    stop: Arc<Event>,
+    _registry: RegistryWatch,
 }
 
 impl DirectLaunchWatch {
     /// Starts watching; each change arrives on `tx`. The state isn't read here, so the first read
     /// is up to the caller.
     pub fn start(tx: flume::Sender<()>) -> Option<Self> {
-        let stop = Event::new(true)?;
-        let event = Arc::clone(&stop);
         let thread_tx = tx.clone();
-        std::thread::Builder::new()
-            .name("direct-launch-watch".into())
-            .spawn(move || watch_registry(&event, &thread_tx))
-            .ok()?;
+        let registry = RegistryWatch::start(
+            "direct-launch-watch",
+            watch_candidates(&session().to_string()).into(),
+            move || {
+                // Ignored: a request is already waiting when the queue is full.
+                let _ = thread_tx.try_send(());
+            },
+        )?;
         super::tray::follow_taskbar_restarts(Some(tx));
-        Some(Self { stop })
+        Some(Self {
+            _registry: registry,
+        })
     }
 }
 
 impl Drop for DirectLaunchWatch {
     fn drop(&mut self) {
         super::tray::follow_taskbar_restarts(None);
-        // SAFETY: the event lives as long as `self.stop`, which this holds.
-        if let Err(err) = unsafe { SetEvent(*self.stop.0) } {
-            // The thread stays asleep until the process ends; it holds nothing but the key.
-            log::debug!("Win+E: could not wake the direct launch watch to stop: {err}");
-        }
     }
 }
 
@@ -914,25 +839,6 @@ pub struct Hook {
     /// doesn't depend on a message posted to a queue that may be full. Shared with the thread,
     /// so it stays open until both are done with it.
     stop: Arc<Event>,
-}
-
-/// An event the hook thread sleeps on, closed when the last share is dropped.
-struct Event(Owned<HANDLE>);
-
-// SAFETY: an event handle may be set, waited on and closed from any thread.
-unsafe impl Send for Event {}
-// SAFETY: as above; setting and waiting need no exclusive access.
-unsafe impl Sync for Event {}
-
-impl Event {
-    /// A new unnamed event, not set; `manual` keeps it set until reset, otherwise a wait resets it.
-    fn new(manual: bool) -> Option<Arc<Self>> {
-        // SAFETY: an unnamed event, not set; no pointers.
-        let event = unsafe { CreateEventW(None, manual, false, PCWSTR::null()) }.ok()?;
-        // SAFETY: CreateEventW returned a new handle that only this holds; closed when the
-        // last share of the Arc goes.
-        Some(Arc::new(Self(unsafe { Owned::new(event) })))
-    }
 }
 
 impl Hook {

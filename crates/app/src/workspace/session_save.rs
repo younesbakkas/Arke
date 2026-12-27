@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Saving a window: its tabs in the session whenever they change, beside every other open
 //! window's (`session.rs`), and its place as it moves or is resized; both in memory, written at
 //! the moments `session_state.rs` names. Restoring them is in `workspace.rs` (`restore_tabs`,
@@ -34,8 +38,9 @@ impl SessionSave {
 }
 
 impl Workspace {
-    /// The Settings or Recycle Bin page tab `ix` shows, which it comes back as (#598).
-    pub(super) fn tab_page(&self, ix: usize) -> Option<crate::settings::SessionPage> {
+    /// The Settings or Recycle Bin page tab `ix` shows, which it comes back as (#598), or the
+    /// shelf's list. One in a split tab isn't: that tab comes back with its folders.
+    pub(super) fn tab_page(&self, ix: usize, cx: &App) -> Option<crate::settings::SessionPage> {
         use crate::settings::SessionPage;
         let here = |owner: &super::pages::Owner| self.tab_of(owner) == Some(ix);
         if self.pages.settings.as_ref().is_some_and(|p| here(&p.owner)) {
@@ -43,7 +48,10 @@ impl Workspace {
         } else if self.pages.recycle.as_ref().is_some_and(|p| here(&p.owner)) {
             Some(SessionPage::Recycle)
         } else {
-            None
+            self.tabs
+                .get(ix)
+                .filter(|tab| !tab.is_split() && tab.view().read(cx).shows_shelf())
+                .map(|_| SessionPage::Shelf)
         }
     }
 
@@ -63,11 +71,13 @@ impl Workspace {
         let shown = self.saved.shown();
         let mut tabs: Vec<crate::settings::SessionTab> = Vec::with_capacity(self.tabs.len());
         let mut shown_tabs = Vec::new();
+        // The tabs saved, by id.
+        let mut kept = Vec::with_capacity(self.tabs.len());
         for (ix, tab) in self.tabs.iter().enumerate() {
             let panes: Vec<PathBuf> = tab
                 .panes
                 .iter()
-                .filter_map(|p| p.view.read(cx).display_path().map(Path::to_path_buf))
+                .filter_map(|p| p.view.read(cx).kept_path().map(Path::to_path_buf))
                 .collect();
             if panes.is_empty() {
                 continue;
@@ -75,12 +85,13 @@ impl Workspace {
             if shown.is_some_and(|s| s.has(tab.id)) {
                 shown_tabs.push(tabs.len());
             }
+            kept.push(tab.id);
             // One list per pane kept above (those with a path), none when nothing is expanded.
             let folds: Vec<Vec<String>> = if expanded {
                 tab.panes
                     .iter()
                     .map(|p| p.view.read(cx))
-                    .filter(|e| e.display_path().is_some())
+                    .filter(|e| e.kept_path().is_some())
                     .map(crate::explorer::Explorer::expanded_folders)
                     .collect()
             } else {
@@ -93,13 +104,14 @@ impl Workspace {
             };
             tabs.push(crate::settings::SessionTab {
                 expanded: folds,
+                searches: tab.searches(cx),
                 active_pane: tab.active_pane.min(panes.len() - 1),
-                ratio: tab.ratio,
+                ratio: tab.pair.ratio,
                 pinned: tab.pinned,
                 name: tab.name.clone().filter(|_| tab.pinned),
-                synced: tab.synced && panes.len() > 1,
+                synced: tab.pair.synced && panes.len() > 1,
                 home: self.tab_has_home(ix),
-                page: self.tab_page(ix),
+                page: self.tab_page(ix, cx),
                 panes,
                 other: serde_json::Map::new(),
             });
@@ -116,6 +128,7 @@ impl Workspace {
             active: self.active.min(tabs.len().saturating_sub(1)),
             tabs,
             workspace,
+            split: self.saved_sides(&kept),
             other: serde_json::Map::new(),
         }
     }
@@ -129,13 +142,15 @@ impl Workspace {
         // workspace.
         let mut kept = 0;
         let mut shown_tabs = Vec::new();
+        // With two sides, the tabs kept, by id: where each side starts and what it shows.
+        let mut ids = Vec::new();
         for (ix, tab) in self.tabs.iter().enumerate() {
             let saved_tab = saved.tabs.get(kept);
             let mut panes = 0;
             for (n, path) in tab
                 .panes
                 .iter()
-                .filter_map(|p| p.view.read(cx).display_path())
+                .filter_map(|p| p.view.read(cx).kept_path())
                 .enumerate()
             {
                 if saved_tab.and_then(|t| t.panes.get(n)).map(PathBuf::as_path) != Some(path) {
@@ -152,11 +167,11 @@ impl Workspace {
             // Compared exactly, as the derived `PartialEq` of `SessionTab` does (the ratio too).
             let want = (
                 tab.active_pane.min(panes - 1),
-                tab.ratio,
+                tab.pair.ratio,
                 tab.pinned,
-                tab.synced && panes > 1,
+                tab.pair.synced && panes > 1,
                 self.tab_has_home(ix),
-                self.tab_page(ix),
+                self.tab_page(ix, cx),
             );
             let have = (
                 saved_tab.active_pane,
@@ -170,11 +185,15 @@ impl Workspace {
             if saved_tab.panes.len() != panes
                 || have != want
                 || saved_tab.name.as_deref() != own_name
+                || !tab.searches_match(&saved_tab.searches, cx)
             {
                 return false;
             }
             if shown.is_some_and(|s| s.has(tab.id)) {
                 shown_tabs.push(kept);
+            }
+            if self.sides.is_some() {
+                ids.push(tab.id);
             }
             kept += 1;
         }
@@ -188,6 +207,7 @@ impl Workspace {
                 .as_ref()
                 .map(|w| (w.name.as_str(), w.tabs.as_slice()))
                 == workspace
+            && saved.split == self.saved_sides(&ids)
     }
 
     /// Saves this window's tabs in the session whenever they change (open, close, reorder,
@@ -219,7 +239,15 @@ impl Workspace {
         let id = window.window_handle().window_id();
         let number = self.session.number;
         // Do not update other entities during paint; defer to the end of this cycle.
-        cx.defer(move |cx| crate::session::save_tabs(id, number, snapshot, place, cx));
+        // The workspace that keeps up with this window gets the same tabs (#1064).
+        let followed = self.followed(cx);
+        cx.defer(move |cx| {
+            crate::session::save_tabs(id, number, snapshot, place, cx);
+            if let Some((name, tabs)) = followed {
+                crate::saved_workspaces::WorkspaceStore::global(cx)
+                    .update(cx, |store, _| store.follow(&name, &tabs));
+            }
+        });
     }
 
     /// Keeps the window's position and size as it moves or is resized: in memory only, written

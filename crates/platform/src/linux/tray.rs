@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! The notification area icon of the resident Arke on Linux, as a StatusNotifierItem with its
 //! `com.canonical.dbusmenu` menu (what KDE Plasma, Cinnamon, XFCE, MATE, and GNOME with the
 //! AppIndicator extension, which Ubuntu ships, show), made by `ksni` on the same zbus the rest of

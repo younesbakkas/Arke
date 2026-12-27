@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! A picture's shape and the day it was taken, for the photo wall (#289): read from its header
 //! ([`crate::photo_header`], a few small reads whatever the file's size) on a background thread,
 //! and kept with the thumbnails' rules ([`crate::thumb_cache`]): in memory, and on disk in the

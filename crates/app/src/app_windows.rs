@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Opening Arke's windows: on a folder, where "New windows open to" says, or the last
 //! session's windows.
 
@@ -6,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arke_core::takeover::Target;
-use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, size};
+use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
 
 use crate::bench::Bench;
 use crate::explorer::Services;
@@ -281,10 +285,9 @@ pub(crate) fn open_explorer_window(
         let store = settings::SettingsStore::global(cx).read(cx);
         let state = store.state.get();
         let start = update::start_location(store.settings.start_location);
-        let last =
-            (asked.is_none() && store.loaded && start == settings::StartLocation::LastFolder)
-                .then(|| state.recent.first().cloned())
-                .flatten();
+        let last = (asked.is_none() && store.loaded)
+            .then(|| store.settings.start_path(start, state.recent.first()))
+            .flatten();
         // Restore the last session only when no other window exists, otherwise each new window
         // would duplicate it. Read before any window opens and saves its own tabs over it.
         let sessions = if store.loaded
@@ -324,6 +327,7 @@ pub(crate) fn open_explorer_window(
             store.loaded,
         )
     };
+    let split = bench.is_none() && last_window_split(cx);
     // In single window mode the session comes back as usual, and what was asked for opens as a tab
     // of its front window.
     let (asked, as_tab) = match asked {
@@ -362,6 +366,9 @@ pub(crate) fn open_explorer_window(
             if wait_for_session {
                 workspace.restore_session_when_read();
             }
+            if split {
+                workspace.start_split(window, cx);
+            }
         });
         if !sessions.is_empty() {
             // Single window mode off: the session's windows open behind this one.
@@ -396,13 +403,29 @@ pub(crate) fn open_explorer_window(
         focus: true,
         asked: AskedFolder::None,
     };
+    // Or the workspace chosen to open first; a start on Home goes there as it switches
+    // (`restore.rs`).
+    let to_first = first_window && loaded && !start_default && bench.is_none() && as_tab.is_none();
     let handle = open_workspace_window(cx, services, start, bench, started_at, received)?;
+    let pinned = if to_first {
+        handle
+            .update(cx, |workspace, _, cx| {
+                workspace.go_to_start_workspace(&sessions, pinned, cx)
+            })
+            .ok()?
+    } else {
+        pinned
+    };
     // The pinned tabs in front of the last folder (#1107); a start on Home gets them as it
     // switches there (`restore.rs`).
     if let Some(pinned) = pinned.filter(|_| !start_default) {
         let _ = handle.update(cx, |workspace, window, cx| {
             workspace.restore_session_before(&pinned, window, cx);
         });
+    }
+    // A window of the last session has the sides it was left with.
+    if split && sessions.is_empty() {
+        let _ = handle.update(cx, Workspace::start_split);
     }
     if let Some(asked) = as_tab {
         let _ = handle.update(cx, |workspace, window, cx| {
@@ -413,6 +436,39 @@ pub(crate) fn open_explorer_window(
         open_session_windows(cx, services, sessions, took, handle.into());
     }
     Some(handle)
+}
+
+/// Whether the window used last shows two folders beside each other: the next one opens so too
+/// (#1090). With none open, as the last session left it.
+fn last_window_split(cx: &mut App) -> bool {
+    if let Some(last) = last_window(cx) {
+        return last.read(cx).is_ok_and(Workspace::shows_two);
+    }
+    let store = settings::SettingsStore::global(cx).read(cx);
+    store.loaded && store.state.get().last_window_split()
+}
+
+/// A window of its own for a saved workspace, beside the one in use.
+pub(crate) fn open_saved_window(
+    cx: &mut App,
+    services: &Services,
+    session: settings::Session,
+) -> Option<gpui::WindowHandle<Workspace>> {
+    let path = session.tabs.first()?.panes.first()?.clone();
+    let remembered = (settings::SettingsStore::global(cx).read(cx).state.get())
+        .window
+        .clone();
+    let restored = later_window_bounds(false, remembered, cx);
+    let start = WindowStart {
+        path,
+        default: false,
+        session: Some(session),
+        bounds: restored.map(|r| r.bounds),
+        display: restored.and_then(|r| r.display),
+        focus: true,
+        asked: AskedFolder::None,
+    };
+    open_workspace_window(cx, services, start, None, Instant::now(), None)
 }
 
 /// A window for a tab dragged out of another one, at `bounds` (screen coordinates), whatever
@@ -523,7 +579,7 @@ fn open_workspace_window(
             focus: start.focus,
             app_id: window_app_id(),
             display_id: start.display,
-            window_min_size: Some(size(theme::scaled_px(720.), theme::scaled_px(480.))),
+            window_min_size: Some(crate::window_place::min_window_size(start.display, cx)),
             // Windows 11: Mica shows through the frame (sidebar, top bar); the list is a layer on
             // top.
             window_background: if theme::mica() {

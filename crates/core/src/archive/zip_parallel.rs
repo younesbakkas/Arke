@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Zip extraction on several threads. Each thread opens the archive again and takes the next
 //! entry when it is done with one, so a zip of many small files (where creating each file, and the
 //! virus scanner looking at it, costs more than its bytes) is written side by side.

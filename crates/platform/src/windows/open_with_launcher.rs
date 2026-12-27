@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Windows' "How do you want to open this file?" window as File Explorer shows it on Windows 10: with
 //! "Always use this app" (#1004), and for Properties "Change…" as "How do you want to open .txt
 //! files from now on?" (#1019).

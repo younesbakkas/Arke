@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! What the menu hosts learn of this PC's menus as they read them (#726). It is Arke's, not a
 //! host's, so it stays whatever becomes of the host that learned it, and it is written to disk, so
 //! the next start has it too, an updated Arke's as well: a host warmed up with arke.exe's menu only
@@ -25,6 +29,9 @@ use crate::shell::menu_handler::{
 
 /// How many kinds of items a host warms up with ([`Learned::recent`]).
 const RECENT_KINDS: usize = 3;
+/// The kinds everybody right-clicks: a folder, a folder's empty space, and any file. What the menu
+/// of a file of no type has, that of every file has.
+const COMMON_KINDS: [&str; RECENT_KINDS] = [FOLDER_KIND, BACKGROUND_KIND, BARE_KIND];
 /// Most submenus remembered as slow.
 pub(super) const SLOW_SUBMENUS_KEPT: usize = 16;
 /// Most kinds remembered as given up on.
@@ -95,13 +102,29 @@ impl Learned {
         new
     }
 
-    /// What a host warms up with: the kinds last right-clicked, but for those given up on.
-    pub(super) fn to_warm_up_with(&self) -> Vec<Warmer> {
+    /// What a host warms up with: the kinds last right-clicked, but for those given up on. Fewer
+    /// than [`RECENT_KINDS`], as on a new computer, are made up with [`COMMON_KINDS`], those whose
+    /// menus aren't known yet (`known`) first (#2394).
+    pub(super) fn to_warm_up_with(&self, known: impl Fn(&str) -> bool) -> Vec<Warmer> {
         let recent = self.recent.iter();
-        recent
+        let mut menus: Vec<Warmer> = recent
             .filter(|w| !self.is_stuck(&w.kind))
             .cloned()
-            .collect()
+            .collect();
+        let mut more = COMMON_KINDS;
+        more.sort_by_key(|kind| known(kind));
+        for kind in more {
+            if menus.len() < RECENT_KINDS
+                && !self.is_stuck(kind)
+                && !menus.iter().any(|w| w.kind == kind)
+            {
+                menus.push(Warmer {
+                    kind: kind.to_owned(),
+                    path: None,
+                });
+            }
+        }
+        menus
     }
 
     pub(super) fn is_stuck(&self, kind: &str) -> bool {
@@ -281,7 +304,8 @@ pub(super) fn slow() -> Vec<String> {
 }
 
 pub(super) fn to_warm_up_with() -> Vec<Warmer> {
-    LEARNED.lock().learned.to_warm_up_with()
+    let learned = LEARNED.lock().learned.clone();
+    learned.to_warm_up_with(crate::menu_rows::knows)
 }
 
 pub(super) fn is_stuck(kind: &str) -> bool {
@@ -469,22 +493,44 @@ mod tests {
         let mut learned = Learned::new();
         learned.right_clicked(".psd", Path::new(r"C:\work\a.psd"));
         learned.right_clicked(BACKGROUND_KIND, Path::new(r"C:\work"));
-        let warm = |learned: &Learned| -> Vec<String> {
-            let warmers = learned.to_warm_up_with().into_iter();
-            warmers.map(|w| w.kind).collect()
-        };
         assert!(learned.gave_up_on(".psd"));
         assert!(!learned.gave_up_on(".psd"), "known");
-        assert_eq!(warm(&learned), [BACKGROUND_KIND]);
+        let without = [BACKGROUND_KIND, FOLDER_KIND, BARE_KIND];
+        assert_eq!(warm(&learned, &[]), without);
         learned.read_well(".psd");
         learned.read_well(".psd");
         assert!(learned.gave_up_on(".psd"), "counted from the start");
         for _ in 0..FINE_AGAIN {
-            assert_eq!(warm(&learned), [BACKGROUND_KIND]);
+            assert_eq!(warm(&learned, &[]), without);
             assert!(learned.read_well(".psd"));
         }
-        assert_eq!(warm(&learned), [BACKGROUND_KIND, ".psd"]);
+        assert_eq!(warm(&learned, &[]), [BACKGROUND_KIND, ".psd", FOLDER_KIND]);
         assert!(!learned.read_well(".psd"), "nothing to note any more");
+    }
+
+    /// The kinds a host is told to warm up with, when the menus of `known` are known.
+    fn warm(learned: &Learned, known: &[&str]) -> Vec<String> {
+        let warmers = learned.to_warm_up_with(|kind| known.contains(&kind));
+        warmers.into_iter().map(|w| w.kind).collect()
+    }
+
+    /// #2394: on a new computer a host warms up with a folder, its empty space and a file, one of
+    /// them that hung left out. Where some kinds were right-clicked, those whose menus aren't known
+    /// come before the others, and three are all there ever are.
+    #[test]
+    fn a_new_computer_warms_up_with_what_everybody_right_clicks() {
+        let mut learned = Learned::new();
+        assert_eq!(warm(&learned, &[]), COMMON_KINDS);
+        learned.gave_up_on(FOLDER_KIND);
+        assert_eq!(warm(&learned, &[]), [BACKGROUND_KIND, BARE_KIND]);
+
+        let mut learned = Learned::new();
+        learned.right_clicked(".zip", Path::new(r"C:\work\a.zip"));
+        learned.right_clicked(FOLDER_KIND, Path::new(r"C:\work"));
+        let known = [".zip", FOLDER_KIND, BACKGROUND_KIND];
+        assert_eq!(warm(&learned, &known), [FOLDER_KIND, ".zip", BARE_KIND]);
+        learned.right_clicked(".txt", Path::new(r"C:\work\a.txt"));
+        assert_eq!(warm(&learned, &[]), [".txt", FOLDER_KIND, ".zip"]);
     }
 
     /// What is written down comes back at the next start, without a single path in it, and without

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Changes on a device over WPD (#737), the way Microsoft documents them: a file is an object
 //! created with its properties, then given its bytes through a stream that is committed at the
 //! end; a folder is an object with properties only; a rename sets the object's original file

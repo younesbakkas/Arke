@@ -320,4 +320,8 @@ vez que vir um duplo. O nome também é uma homenagem ao navegador Arc.
 [AGPL-3.0](LICENSE). Os avisos de terceiros estão em [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md),
 e os textos de licença das dependências em [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
+Você pode fazer um fork do Arke e modificá-lo. Se publicar uma versão modificada, mantenha o aviso de
+copyright, diga que ela foi modificada e dê a ela nome e logotipo próprios: veja [NOTICE](NOTICE) e
+[TRADEMARK.md](TRADEMARK.md).
+
 Copyright © 2026 Koimsurai ([NOTICE](NOTICE))

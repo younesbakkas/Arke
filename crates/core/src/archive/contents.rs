@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Everything in an archive as a tree, so that it can be looked through like a folder (#515).
 //!
 //! The archive is read once: a zip or 7z from its directory, the others entry by entry, which for

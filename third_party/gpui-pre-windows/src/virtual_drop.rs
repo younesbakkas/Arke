@@ -18,6 +18,12 @@
 //! what a web page drags out then, [`makes_files_later`]) is dropped as virtual files too: the app
 //! asks it for them in the background.
 //!
+//! A source that makes its files as the drop asks for them, before it returns (an archive manager
+//! extracts them then), and a drop that can wait for them (`drop_effect.rs`): the drop lists the
+//! places they will have, and its data object can be taken the same way, to ask on another thread.
+//! The source deletes the files once the drop returns, so the app waits for them, handling
+//! messages, in [`before_drop_returns`].
+//!
 //! When a drag offers none of these, its formats are logged, so a report says what the source
 //! offered.
 
@@ -48,6 +54,8 @@ pub const VIRTUAL_DROP_ROOT: &str = r"\\?\virtual-drop";
 thread_local! {
     /// The data object of the virtual drop being dispatched.
     static DROPPED: RefCell<Option<IDataObject>> = const { RefCell::new(None) };
+    /// What [`before_drop_returns`] was given while a drop was dispatched.
+    static WAIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
 }
 
 /// The one path a drop for the shell's drop target lists (see the module docs).
@@ -68,6 +76,18 @@ pub fn is_shell_drop(paths: &[PathBuf]) -> bool {
 /// or once taken.
 pub fn take_dropped_data_object() -> Option<IDataObject> {
     DROPPED.with(|dropped| dropped.borrow_mut().take())
+}
+
+/// Runs `wait` once the drop being dispatched was handled, before it returns to its source. The
+/// app isn't borrowed then, so `wait` can handle messages (`handle_message`) until what the drop
+/// needs of its source is there.
+pub fn before_drop_returns(wait: impl FnOnce() + 'static) {
+    WAIT.with(|cell| *cell.borrow_mut() = Some(Box::new(wait)));
+}
+
+/// The wait the drop just dispatched asked for.
+pub(crate) fn take_wait() -> Option<Box<dyn FnOnce()>> {
+    WAIT.with(|cell| cell.borrow_mut().take())
 }
 
 /// What a drop of `data` lists: its files on disk, else the marker of virtual files, else `None`.

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! GPUI tests for the favorites on the Home page (#173): the same list, order and names as the
 //! sidebar tiles, following edits made there.
 
@@ -118,7 +122,7 @@ fn home_keeps_its_cards_when_the_sidebar_lists_the_favorites(cx: &mut TestAppCon
 
     // a takes c's place: past the file between them, which keeps its own.
     change(cx, |st| {
-        let slot = st.home_slot(2);
+        let slot = st.home_slot(&p("a"), 2);
         st.place_pin(&p("a"), slot, &[]);
     });
     refresh(cx);
@@ -173,6 +177,64 @@ fn home_favorites_reorder_by_drag(cx: &mut TestAppContext) {
     assert_eq!(order, Some(vec![p("b"), p("c"), p("a")]));
     let shown: Vec<PathBuf> = listed(&ws, cx).into_iter().map(|(p, _)| p).collect();
     assert_eq!(shown, [p("b"), p("c"), p("a")], "Home shows the new order");
+}
+
+/// Home doesn't show the groups: a card that passes one and comes back, or whose drag is given up,
+/// is in none after (#1272).
+#[gpui::test]
+fn a_card_that_comes_back_on_home_joins_no_group(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\w", vec![dir("a"), dir("b")]);
+    for name in ["a", "b"] {
+        fs.insert_dir(p(name), Vec::new());
+    }
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\w");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\w"));
+    change(cx, |st| {
+        st.favorites = Some(Vec::new());
+        st.pinned = vec![p("a"), p("b")];
+        st.favorite_groups = vec![crate::settings::FavoriteGroup {
+            name: "Work".to_owned(),
+            collapsed: false,
+            items: vec![p("b")],
+        }];
+    });
+    open_home(cx, false);
+    refresh(cx);
+    let saved = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let settings = &SettingsStore::global(cx).read(cx).settings;
+            let group = settings.favorite_groups[0].items.clone();
+            (settings.pinned.clone(), group)
+        })
+    };
+    let card = |cx: &mut VisualTestContext, selector: &'static str| {
+        cx.debug_bounds(selector).expect("card drawn").center()
+    };
+    let (a, b) = (card(cx, "home-favorite a"), card(cx, "home-favorite b"));
+    let before = saved(cx);
+    let left = Some(MouseButton::Left);
+    for escape in [false, true] {
+        cx.simulate_mouse_down(a, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(a + point(px(8.), px(2.)), left, Modifiers::none());
+        refresh(cx);
+        cx.simulate_mouse_move(b, left, Modifiers::none());
+        refresh(cx);
+        let both = vec![p("b"), p("a")];
+        assert_eq!(saved(cx), (both.clone(), both), "in the group it is over");
+        if escape {
+            cx.simulate_keystrokes("escape");
+        } else {
+            cx.simulate_mouse_move(a, left, Modifiers::none());
+        }
+        refresh(cx);
+        assert_eq!(saved(cx), before, "escape: {escape}");
+        cx.simulate_mouse_up(a, MouseButton::Left, Modifiers::none());
+        refresh(cx);
+        assert_eq!(saved(cx), before);
+    }
 }
 
 /// A click on a Home card follows "Single click to open" like the recent files: with it off, one

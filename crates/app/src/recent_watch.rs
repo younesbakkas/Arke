@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Koimsurai
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Windows' recent items change when a program opens a file or File Explorer pins a folder, not
 //! when Arke's window is activated: the Recent folder (the recent files' shortcuts, which Home
 //! lists) and Quick Access's pins (which join the favorites, `quick_access.rs`) are watched, so
