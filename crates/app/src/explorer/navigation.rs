@@ -980,8 +980,6 @@ impl Explorer {
         self.folder_sizes.invalidate();
         self.refresh_asked_sizes(cx);
         crate::media::MediaStore::reread_icons(cx);
-        self.media
-            .update(cx, |media, cx| media.refresh_status_overlays(cx));
         if self.shows_shelf() {
             self.list_shelf(Fresh::Changed, cx);
             self.recheck_shelf(cx);

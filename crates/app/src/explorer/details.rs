@@ -32,7 +32,6 @@ use gpui::{
 };
 
 use super::view::cells::{date_cell, size_cell};
-use super::view::decor::Decoration;
 use super::{AppEvent, Explorer, ViewMode, layout, spawn_thread};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
@@ -755,9 +754,6 @@ impl Explorer {
             Col::Bitrate => text_w(&self.bitrate_text(entry), theme::fs_12()),
             Col::Packed => text_w(&self.packed_text(entry), theme::fs_12()),
             Col::Ratio => text_w(&self.ratio_text(entry), theme::fs_12()),
-            // Its badge and source come from the shell in the background: the header's width
-            // fits it.
-            Col::Status => px(0.),
             // Only search results have it.
             Col::Location => px(0.),
         }
@@ -819,7 +815,7 @@ impl Explorer {
     // ───────────────────────── Cells ─────────────────────────
 
     /// A Details row's cells after Name, in the header's order.
-    pub(super) fn detail_cells(&self, entry: &Entry, decor: &Decoration) -> Vec<AnyElement> {
+    pub(super) fn detail_cells(&self, entry: &Entry) -> Vec<AnyElement> {
         self.detail_columns()
             .map(|col| {
                 let width = self.col_width(col);
@@ -851,7 +847,6 @@ impl Explorer {
                     Col::Bitrate => number_cell(col, width, self.bitrate_text(entry)),
                     Col::Packed => number_cell(col, width, self.packed_text(entry)),
                     Col::Ratio => number_cell(col, width, self.ratio_text(entry)),
-                    Col::Status => decor.status_cell(width),
                     // Never listed after Name (Location only exists in search results).
                     Col::Name | Col::Location => div().into_any_element(),
                 }

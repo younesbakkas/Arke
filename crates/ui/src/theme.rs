@@ -630,7 +630,6 @@ text_width!(filter_menu_w, 208.);
 text_width!(col_name, 240.);
 text_width!(col_name_max, 480.);
 text_width!(col_modified, 140.);
-text_width!(col_sync_status, 120.);
 text_width!(col_type, 130.);
 text_width!(col_size, 84.);
 text_width!(col_extension, 72.);

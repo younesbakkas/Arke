@@ -36,7 +36,7 @@ use super::super::{
 };
 use super::accept_drops_into;
 use super::cells::{
-    KnownHere, NamePress, RenamePlace, StatusBadge, copy_flash, date_cell, hit_location, kind_icon,
+    KnownHere, NamePress, RenamePlace, copy_flash, date_cell, hit_location, kind_icon,
     lists_shares, location_box, name_cell, names_in, rename_box_h, row_wash, size_cell,
     video_badge,
 };
@@ -258,7 +258,7 @@ impl Explorer {
         let cells = self
             .shown_columns()
             .into_iter()
-            .map(|col| self.cell_a11y_text(col, entry, hit, decor));
+            .map(|col| self.cell_a11y_text(col, entry, hit));
         // A hit is known by its path below the folder searched, which may be another one.
         let version = self
             .version_marks
@@ -277,13 +277,7 @@ impl Explorer {
     /// What a screen reader reads of `entry`'s cell in `col`: what the column shows, dates as
     /// the date setting writes them (#2413; search results always show them in full), and sizes.
     /// Nothing for an empty cell or one still being worked out.
-    fn cell_a11y_text(
-        &self,
-        col: Col,
-        entry: &Entry,
-        hit: Option<(&SearchHit, &str)>,
-        decor: &Decoration,
-    ) -> String {
+    fn cell_a11y_text(&self, col: Col, entry: &Entry, hit: Option<(&SearchHit, &str)>) -> String {
         use super::super::sizes::FolderSize;
         let full = hit.is_some() || crate::prefs::full_dates();
         let date = |time: Option<SystemTime>| self.date_text(time, full).to_string();
@@ -304,7 +298,6 @@ impl Explorer {
             Col::Bitrate => self.bitrate_text(entry).to_string(),
             Col::Packed => self.packed_text(entry),
             Col::Ratio => self.ratio_text(entry),
-            Col::Status => decor.status_text().unwrap_or_default(),
             Col::Size if entry.is_dir_like() => {
                 let size = match hit {
                     Some((hit, _)) => self.hit_size(hit),
@@ -568,11 +561,6 @@ impl Explorer {
                 self.compare_mark(&entry.name),
             ))
             .children(states_together(decor, ix))
-            .children(
-                decor
-                    .status_badge(ix)
-                    .filter(|_| self.view_mode != ViewMode::Details),
-            )
     }
 
     /// A row's Name column: checkbox, tree lead, icon and name, as wide as the header's Name
@@ -656,7 +644,7 @@ impl Explorer {
                             .child(self.name_column(ix, entry, rename_input, &decor, cx)),
                     )
                     .when(columns, |d| d.children(Self::column_row_tail(entry)))
-                    .when(cells, |d| d.children(self.detail_cells(entry, &decor)))
+                    .when(cells, |d| d.children(self.detail_cells(entry)))
                     .children(ime_anchor)
                     .into_any_element()
             })
@@ -859,53 +847,6 @@ impl Explorer {
             .collect()
     }
 
-    /// The shell's status overlays of the items `items` of `entries` in `dir` (version control
-    /// status, sync state, ...), once loaded ([`MediaKey::status_overlay`]): the badge a
-    /// registered shell icon overlay handler gives an item, along with the source that reported
-    /// it. Only items on a local disk are asked; each answer is one badge per item, `None` where
-    /// no handler marks it. The shell is asked in the background, one item at a time.
-    pub(crate) fn overlays_for(
-        &mut self,
-        dir: &Path,
-        entries: &[Entry],
-        items: impl Iterator<Item = usize>,
-        cx: &mut Context<Self>,
-    ) -> Vec<Option<StatusBadge>> {
-        if !self.media_is_local(dir, cx) {
-            return Vec::new();
-        }
-        // Overlay handlers draw the badge in a square twice its size (the bottom-left half),
-        // so ask for twice the physical icon's pixels to keep the badge sharp.
-        let px =
-            crate::media::icon_source_px(f32::from(theme::icon()) * 2., self.measured.ui_scale);
-        let keys: Vec<Option<MediaKey>> = items
-            .map(|ix| {
-                entries
-                    .get(ix)
-                    .map(|entry| MediaKey::status_overlay(dir, entry, px))
-            })
-            .collect();
-        if keys.is_empty() {
-            return Vec::new();
-        }
-        let wanted: Vec<MediaKey> = keys.iter().flatten().cloned().collect();
-        if wanted.is_empty() {
-            return vec![None; keys.len()];
-        }
-        let view = cx.entity_id();
-        self.media
-            .update(cx, |media, cx| media.want(view, wanted, cx));
-        let media = self.media.read(cx);
-        keys.iter()
-            .map(|key| {
-                let key = key.as_ref()?;
-                let image = media.get(key)?;
-                let source = media.overlay_source(key).unwrap_or_default();
-                Some(StatusBadge { image, source })
-            })
-            .collect()
-    }
-
     /// Which of the items `items` of `dir`'s listing are known folders (Desktop, Downloads...),
     /// drawn with Arke's icon for them (#915): the current user's, by path wherever they are
     /// ([`KnownHere`]), and others (another profile's, an old install's) by what their
@@ -1048,24 +989,20 @@ impl Explorer {
         tag: Option<Div>,
     ) -> Option<Div> {
         let compared = super::super::compare::compare_badge(self.compare_mark(&entry.name));
-        let status = decor.status_on_tile(ix);
         let mut states = decor.states_on_tile(ix).peekable();
-        (compared.is_some() || status.is_some() || states.peek().is_some() || tag.is_some()).then(
-            || {
-                div()
-                    .debug_selector(move || format!("corner-marks-{ix}"))
-                    .absolute()
-                    .top(theme::s_4())
-                    .right(theme::s_4())
-                    .flex()
-                    .items_center()
-                    .gap(theme::s_4())
-                    .children(compared)
-                    .children(status)
-                    .children(states)
-                    .children(tag)
-            },
-        )
+        (compared.is_some() || states.peek().is_some() || tag.is_some()).then(|| {
+            div()
+                .debug_selector(move || format!("corner-marks-{ix}"))
+                .absolute()
+                .top(theme::s_4())
+                .right(theme::s_4())
+                .flex()
+                .items_center()
+                .gap(theme::s_4())
+                .children(compared)
+                .children(states)
+                .children(tag)
+        })
     }
 
     /// The play mark on a video's frame, so it isn't taken for a photo (#481).
@@ -1821,20 +1758,7 @@ impl Explorer {
                                     .child(SharedString::from(line))
                             }))
                             // At the end of the column, where Details has it.
-                            .children({
-                                let status = decor.status_badge(ix);
-                                let mut states = decor.state_badges(ix).peekable();
-                                (status.is_some() || states.peek().is_some()).then(|| {
-                                    div()
-                                        .ml_auto()
-                                        .flex_none()
-                                        .flex()
-                                        .items_center()
-                                        .gap(theme::s_6())
-                                        .children(status)
-                                        .children(states)
-                                })
-                            }),
+                            .children(states_together(decor, ix).map(gpui::Styled::ml_auto)),
                     ),
             )
             .child(Self::location_cell(ix, &hit.rel, location, cx))

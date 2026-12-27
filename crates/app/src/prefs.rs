@@ -23,7 +23,6 @@ use crate::theme;
 static FULL_DATES: AtomicBool = AtomicBool::new(false);
 static SHOW_MODIFIED: AtomicBool = AtomicBool::new(true);
 static SHOW_CREATED: AtomicBool = AtomicBool::new(false);
-static SHOW_SYNC_STATUS: AtomicBool = AtomicBool::new(true);
 static SHOW_TYPE: AtomicBool = AtomicBool::new(true);
 static SHOW_SIZE: AtomicBool = AtomicBool::new(true);
 static SHOW_EXTENSION: AtomicBool = AtomicBool::new(false);
@@ -75,9 +74,6 @@ pub(crate) enum Col {
     /// The name column, always first. Its width covers the checkbox, the tree indent and the icon
     /// too; until the user sizes it, it follows the pane (see `explorer_layout::columns`).
     Name,
-    /// The shell's status overlay badge (version control or sync status) and the source that
-    /// reported it, for items in a folder a registered overlay handler marks.
-    Status,
     Modified,
     Created,
     Type,
@@ -108,9 +104,8 @@ impl Col {
     /// The columns only a zip has, after the others.
     pub(crate) const OF_ZIP: [Self; 2] = [Self::Packed, Self::Ratio];
 
-    pub(crate) const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::Name,
-        Self::Status,
         Self::Modified,
         Self::Created,
         Self::Type,
@@ -128,8 +123,7 @@ impl Col {
 
     /// The columns after Name in their default order. Size comes last, where it has always been;
     /// the newer ones sit between Type and Size.
-    pub(crate) const MOVABLE: [Self; 11] = [
-        Self::Status,
+    pub(crate) const MOVABLE: [Self; 10] = [
         Self::Modified,
         Self::Created,
         Self::Type,
@@ -150,7 +144,6 @@ impl Col {
     pub(crate) const fn key(self) -> &'static str {
         match self {
             Self::Name => "name",
-            Self::Status => "sync_status",
             Self::Modified => "modified",
             Self::Created => "created",
             Self::Type => "type",
@@ -176,7 +169,6 @@ impl Col {
         use rust_i18n::t;
         match self {
             Self::Name => t!("col.name"),
-            Self::Status => t!("col.sync_status"),
             Self::Modified => t!("col.modified"),
             Self::Created => t!("col.created"),
             Self::Type => t!("col.type"),
@@ -210,7 +202,7 @@ impl Col {
             Self::Dimensions => S::Dimensions,
             Self::Length => S::Length,
             Self::Bitrate => S::Bitrate,
-            Self::LinkTarget | Self::Location | Self::Status | Self::Packed | Self::Ratio => {
+            Self::LinkTarget | Self::Location | Self::Packed | Self::Ratio => {
                 return None;
             }
         })
@@ -220,7 +212,6 @@ impl Col {
     pub(crate) fn shown(self) -> bool {
         match self {
             Self::Name => true,
-            Self::Status => SHOW_SYNC_STATUS.load(Ordering::Relaxed),
             Self::Modified => show_modified(),
             Self::Created => show_created(),
             Self::Type => show_type(),
@@ -239,7 +230,6 @@ impl Col {
     pub(crate) const fn enabled_in(self, settings: &Settings) -> bool {
         match self {
             Self::Name => true,
-            Self::Status => settings.show_sync_status,
             Self::Modified => settings.show_modified,
             Self::Created => settings.show_created,
             Self::Type => settings.show_type,
@@ -258,7 +248,6 @@ impl Col {
     pub(crate) const fn setting(self, settings: &mut Settings) -> Option<&mut bool> {
         Some(match self {
             Self::Name | Self::Location | Self::Packed | Self::Ratio => return None,
-            Self::Status => &mut settings.show_sync_status,
             Self::Modified => &mut settings.show_modified,
             Self::Created => &mut settings.show_created,
             Self::Type => &mut settings.show_type,
@@ -275,7 +264,6 @@ impl Col {
     pub(crate) fn default_width(self) -> Pixels {
         match self {
             Self::Name => theme::col_name_max(),
-            Self::Status => theme::col_sync_status(),
             // Full date-times are longer.
             // Scaled like every other column: at 150 % a fixed width was too narrow (#1304).
             Self::Modified | Self::Created if full_dates() => theme::width_for_text(180.),
@@ -711,7 +699,6 @@ pub(crate) fn apply(settings: &Settings, cx: &mut App) {
         (&FULL_DATES, settings.full_dates),
         (&SHOW_MODIFIED, settings.show_modified),
         (&SHOW_CREATED, settings.show_created),
-        (&SHOW_SYNC_STATUS, settings.show_sync_status),
         (&SHOW_TYPE, settings.show_type),
         (&SHOW_SIZE, settings.show_size),
         (&SHOW_EXTENSION, settings.show_extension),
@@ -855,7 +842,6 @@ mod tests {
         assert_eq!(
             order,
             [
-                Col::Status,
                 Col::Size,
                 Col::Type,
                 Col::Extension,
@@ -877,15 +863,9 @@ mod tests {
     fn reordering_moves_one_column() {
         let start = Col::MOVABLE;
         let right = reordered(start, Col::Modified, Col::Type);
-        assert_eq!(
-            &right[..4],
-            &[Col::Status, Col::Created, Col::Type, Col::Modified]
-        );
+        assert_eq!(&right[..3], &[Col::Created, Col::Type, Col::Modified]);
         let left = reordered(start, Col::Size, Col::Created);
-        assert_eq!(
-            &left[..4],
-            &[Col::Status, Col::Modified, Col::Size, Col::Created]
-        );
+        assert_eq!(&left[..3], &[Col::Modified, Col::Size, Col::Created]);
         let first = reordered(start, Col::LinkTarget, Col::Name);
         assert_eq!(first[0], Col::LinkTarget);
         assert_eq!(reordered(start, Col::Type, Col::Type), start);

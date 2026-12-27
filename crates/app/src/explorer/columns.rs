@@ -790,7 +790,6 @@ impl Explorer {
         Marks {
             shares: super::view::cells::lists_shares(Some(dir)),
             images: self.level_images(entries, dir, range.clone(), cx),
-            overlays: self.overlays_for(dir, entries, range.clone(), cx),
             targets: self.link_targets(Some(dir), entries, range.clone(), cx),
             known: self.known_folders(Some(dir), entries, range.clone(), cx),
             // Items cut from the level stay faded here after going into a folder beside them, as
@@ -898,7 +897,6 @@ impl Explorer {
                         self.measured.ui_scale,
                     ))
                     .child(self.level_name(entry, &dir, &decor, cx))
-                    .children(decor.status_badge(ix))
                     .when(is_dir, |d| d.child(chevron()))
                     .when_some(shortcut, |d, place| {
                         d.drop_target(place.look(Look::Told(Rc::clone(&told))))

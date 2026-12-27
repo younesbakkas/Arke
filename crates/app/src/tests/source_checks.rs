@@ -1414,10 +1414,6 @@ const SHARED_STATE: &[(&str, &str)] = &[
         "display preference: set only in prefs::apply, which bumps prefs::Revision",
     ),
     (
-        "prefs.rs SHOW_SYNC_STATUS",
-        "display preference: set only in prefs::apply, which bumps prefs::Revision",
-    ),
-    (
         "prefs.rs SHOW_TYPE",
         "display preference: set only in prefs::apply, which bumps prefs::Revision",
     ),

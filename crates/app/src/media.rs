@@ -27,9 +27,6 @@
 //! - Type icons, one per extension (no file read): Windows' for types Arke has no icon for, and
 //!   the default app's icon that Arke's own type icons wear in a corner (#280,
 //!   [`MediaKey::app_badge`]). On the same thread as the system icons.
-//! - Shell status overlays (version control or sync badges, ...): the icon a registered shell
-//!   overlay handler gives one item, asked through the shell host process in the background, one
-//!   item at a time ([`MediaKind::StatusOverlay`], [`MediaKey::status_overlay`]).
 //! - Both only on local fixed drives (cached per drive letter, on unix per mount point; the check
 //!   itself runs in the background).
 //! - A big JPEG's thumbnail is often the preview its EXIF block carries, read with the file's
@@ -66,12 +63,12 @@ use arke_core::filetype::{
 use arke_core::loader::Loader;
 use arke_core::thumb_cache::{ThumbCache, ThumbKey};
 use arke_core::thumbs::{
-    IconOverlay, PICTURE_HEAD, SOURCE_SIZES, Thumbnail, decode_thumbnail, exif_preview_unscaled,
+    PICTURE_HEAD, SOURCE_SIZES, Thumbnail, decode_thumbnail, exif_preview_unscaled,
     picture_thumbnail,
 };
 use gpui::{
     App, AppContext, Context, DevicePixels, Entity, EntityId, Global, ImageId, RenderImage,
-    SharedString, Subscription, SvgRenderer, SvgSize, Task, WindowId,
+    Subscription, SvgRenderer, SvgSize, Task, WindowId,
 };
 use parking_lot::Mutex;
 
@@ -160,10 +157,6 @@ pub(crate) enum MediaKind {
     /// Windows' thumbnail cache, or from OneDrive, which makes it from its server
     /// (`Shell::cloud_thumbnail`). On a thread of its own, in a thumbnail host (`media/cloud.rs`).
     Cloud,
-    /// The status overlay of one item, from the shell's registered icon overlay handlers
-    /// (`Shell::icon_overlay`): version control or sync status, drawn in the icon's bottom-left
-    /// corner. One loader thread asks the shell host; an item no handler marks is stored as none.
-    StatusOverlay,
 }
 
 impl MediaKind {
@@ -805,20 +798,6 @@ impl MediaKey {
         .then(|| Self::of_type(entry.extension(), MediaKind::SystemIcon, 0))
     }
 
-    /// Key for the status overlay of `entry`, an item of `dir`, `px` physical pixels wide. The
-    /// file's modified time and size are part of the key, so an edited item asks for its status
-    /// again; `MediaStore::refresh_status_overlays` forgets the cached ones when a status changed
-    /// without the file itself changing (a commit or a stage).
-    pub(crate) fn status_overlay(dir: &Path, entry: &Entry, px: u32) -> Self {
-        Self {
-            path: dir.join(&*entry.name),
-            modified: entry.modified,
-            size: entry.size,
-            kind: MediaKind::StatusOverlay,
-            px,
-        }
-    }
-
     /// A key shared by every file with extension `ext` (no file is read for it).
     fn of_type(ext: &str, kind: MediaKind, px: u32) -> Self {
         Self {
@@ -927,9 +906,6 @@ impl MediaKey {
 
 enum MediaEvent {
     Loaded(MediaKey, Option<Thumbnail>),
-    /// A shell status overlay loaded: its badge picture and the source that reported it
-    /// ([`MediaKind::StatusOverlay`]); `None` when no handler marks the item.
-    StatusOverlay(MediaKey, Option<IconOverlay>),
     /// A folder's `desktop.ini` says it is one of Windows' own folders (#915): it has no picture,
     /// and the list draws Arke's icon for that folder.
     Known(MediaKey, KnownFolder),
@@ -963,10 +939,6 @@ pub(crate) struct MediaStore {
     thumbs: Loader<MediaKey>,
     icons: Loader<MediaKey>,
     videos: Loader<MediaKey>,
-    /// Shell status overlays ([`MediaKind::StatusOverlay`]).
-    overlays: Loader<MediaKey>,
-    /// The source each loaded status overlay reports on, by its key, to show beside the badge.
-    overlay_sources: HashMap<MediaKey, SharedString>,
     /// Online-only files' cloud thumbnails ([`MediaKind::Cloud`]).
     clouds: Loader<MediaKey>,
     pdfs: Loader<MediaKey>,
@@ -1818,18 +1790,6 @@ impl MediaStore {
                 let _ = tx.send(MediaEvent::Loaded(key.clone(), icon));
             })
         };
-        let overlays = {
-            let shell = Arc::clone(&services.shell);
-            let fs = Arc::clone(&services.fs);
-            let tx = tx.clone();
-            // One at a time: the shell host loads third-party overlay handlers and asks each of
-            // them about the item; only the items a view shows are asked.
-            Loader::new("status-overlay", 1, move |key: &MediaKey| {
-                let attributes = fs.stat(&key.path).map_or(0x80, |entry| entry.attributes);
-                let overlay = shell.icon_overlay(&key.path, attributes, key.px);
-                let _ = tx.send(MediaEvent::StatusOverlay(key.clone(), overlay));
-            })
-        };
         let videos = video_loader(&services, &tx, &turns);
         let clouds = cloud::loader(&services, &tx);
         let pdfs = {
@@ -1950,8 +1910,6 @@ impl MediaStore {
             thumbs,
             icons,
             videos,
-            overlays,
-            overlay_sources: HashMap::new(),
             clouds,
             pdfs,
             folder_pictures,
@@ -1994,7 +1952,6 @@ impl MediaStore {
                     | MediaKind::AppBadge
                     | MediaKind::Chosen => self.icon_read(&key, cx),
                     MediaKind::Video => self.videos.acknowledge(&key),
-                    MediaKind::StatusOverlay => self.overlays.acknowledge(&key),
                     MediaKind::Cloud => self.clouds.acknowledge(&key),
                     MediaKind::Pdf => self.pdfs.acknowledge(&key),
                     MediaKind::FolderPictures => self.folder_pictures.acknowledge(&key),
@@ -2013,26 +1970,6 @@ impl MediaStore {
                     self.insert(key, thumb);
                     self.evict(cx);
                 }
-            }
-            MediaEvent::StatusOverlay(key, overlay) => {
-                self.overlays.acknowledge(&key);
-                let (thumb, source) = match overlay {
-                    Some(overlay) => (
-                        Some(overlay.picture),
-                        Some(SharedString::from(overlay.source)),
-                    ),
-                    None => (None, None),
-                };
-                match source {
-                    Some(source) => {
-                        self.overlay_sources.insert(key.clone(), source);
-                    }
-                    None => {
-                        self.overlay_sources.remove(&key);
-                    }
-                }
-                self.insert(key, thumb);
-                self.evict(cx);
             }
             MediaEvent::Known(key, kind) => {
                 self.icon_read(&key, cx);
@@ -2235,26 +2172,6 @@ impl MediaStore {
         v
     }
 
-    /// Forgets every cached status overlay, so the views ask the shell's handlers again: for F5
-    /// and for a window coming back to the front, where a commit or a stage in another program
-    /// may have changed an item's status without its file changing. Views still want them, so
-    /// the overlay loader is asked for the ones on screen again.
-    pub(crate) fn refresh_status_overlays(&mut self, cx: &mut Context<Self>) {
-        let (freed, any) = self
-            .decoded
-            .remove_where(|key| key.kind == MediaKind::StatusOverlay);
-        self.overlay_sources
-            .retain(|key, _| key.kind != MediaKind::StatusOverlay);
-        if !any {
-            return;
-        }
-        for image in freed {
-            free_image(image, cx);
-        }
-        self.resend = true;
-        self.open_frame(cx);
-    }
-
     /// Frees every decoded image and forgets what was wanted, like scrolling far away and back.
     /// Used when the last window closes, and by tests.
     pub(crate) fn drop_decoded(&mut self, cx: &mut App) {
@@ -2262,7 +2179,6 @@ impl MediaStore {
             free_image(image, cx);
         }
         self.known.clear();
-        self.overlay_sources.clear();
         self.pins.clear();
         self.decoded_in_frame = false;
     }
@@ -2311,12 +2227,6 @@ impl MediaStore {
     /// Loaded image (`None` if failed or not loaded yet).
     pub(crate) fn get(&self, key: &MediaKey) -> Option<Arc<RenderImage>> {
         self.decoded.image(key).cloned()
-    }
-
-    /// The source a loaded status overlay reports on (version control, cloud provider, ...),
-    /// to show beside its badge.
-    pub(crate) fn overlay_source(&self, key: &MediaKey) -> Option<SharedString> {
-        self.overlay_sources.get(key).cloned()
     }
 
     /// Like [`Self::get`], but while a thumbnail isn't loaded at this size yet, the same file's
@@ -2792,7 +2702,6 @@ impl MediaStore {
     fn apply_wanted(&mut self) {
         let keys = self.pins.wanted();
         let (mut thumbs, mut icons, mut videos) = (Vec::new(), Vec::new(), Vec::new());
-        let mut overlays = Vec::new();
         let mut clouds = Vec::new();
         let (mut pdfs, mut folders, mut devices) = (Vec::new(), Vec::new(), Vec::new());
         let mut lane = self.net_lane();
@@ -2808,7 +2717,6 @@ impl MediaStore {
                 | MediaKind::AppBadge
                 | MediaKind::Chosen => icons.push(key.clone()),
                 MediaKind::Video => videos.push(key.clone()),
-                MediaKind::StatusOverlay => overlays.push(key.clone()),
                 MediaKind::Cloud => clouds.push(key.clone()),
                 MediaKind::Pdf => pdfs.push(key.clone()),
                 MediaKind::FolderPictures => folders.push(key.clone()),
@@ -2837,7 +2745,6 @@ impl MediaStore {
         self.thumbs.set_wanted(thumbs);
         self.icons.set_wanted(icons);
         self.videos.set_wanted(videos);
-        self.overlays.set_wanted(overlays);
         self.clouds.set_wanted(clouds);
         self.pdfs.set_wanted(pdfs);
         self.folder_pictures.set_wanted(folders);

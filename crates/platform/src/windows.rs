@@ -32,7 +32,6 @@ pub mod folder_visit;
 pub mod fonts;
 pub mod hotkey;
 pub mod http;
-pub mod icon_overlays;
 pub mod icons;
 pub(crate) mod inuse;
 pub mod jumplist;

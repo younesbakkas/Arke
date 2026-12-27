@@ -18,6 +18,3 @@ pub(crate) use super::windows::menu_parts::{blocked_extensions, drop_handlers, h
 // A file's "Open with" (#821): the apps for its type, and opening it with one of them.
 #[cfg(windows)]
 pub(crate) use super::windows::open_with::{open_with_app, recommended_apps};
-// The shell's icon overlay handlers: status badges read in the shell host only.
-#[cfg(windows)]
-pub(crate) use super::windows::icon_overlays::icon_overlay;

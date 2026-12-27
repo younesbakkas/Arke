@@ -861,7 +861,7 @@ pub(crate) struct RemotePlace {
 pub(crate) struct ColumnWidths {
     pub(crate) name: Option<u16>,
     pub(crate) modified: Option<u16>,
-    pub(crate) sync_status: Option<u16>,
+
     pub(crate) created: Option<u16>,
     #[serde(rename = "type")]
     pub(crate) kind: Option<u16>,
@@ -889,7 +889,6 @@ impl ColumnWidths {
         use crate::prefs::Col;
         match col {
             Col::Name => self.name,
-            Col::Status => self.sync_status,
             Col::Modified => self.modified,
             Col::Created => self.created,
             Col::Type => self.kind,
@@ -910,7 +909,6 @@ impl ColumnWidths {
         use crate::prefs::Col;
         let slot = match col {
             Col::Name => &mut self.name,
-            Col::Status => &mut self.sync_status,
             Col::Modified => &mut self.modified,
             Col::Created => &mut self.created,
             Col::Type => &mut self.kind,
@@ -1367,8 +1365,6 @@ pub(crate) struct Settings {
     pub(crate) full_dates: bool,
     /// Visible columns in details view.
     pub(crate) show_modified: bool,
-    /// The shell's status overlay column (version control or sync status), shown by default.
-    pub(crate) show_sync_status: bool,
     /// Created column in details view, hidden by default.
     pub(crate) show_created: bool,
     /// Resized column widths, shared app-wide.
@@ -1653,7 +1649,6 @@ impl Default for Settings {
             column_view_widths: ColumnViewWidths::default(),
             show_type: true,
             show_size: true,
-            show_sync_status: true,
             show_extension: false,
             show_attributes: false,
             show_link_target: false,
@@ -4960,7 +4955,6 @@ mod tests {
                 "modified",
                 "name",
                 "size",
-                "sync_status",
                 "type"
             ]
         );

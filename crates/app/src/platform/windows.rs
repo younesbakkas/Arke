@@ -64,11 +64,10 @@ pub(crate) fn elevation_declined(err: &arke_platform::windows::ElevateError) -> 
 pub(crate) use arke_platform::windows::{
     app_id, bitlocker, cloud, devnotify, disk_seeks, dragimage, drive_look, e_hook, eject,
     elevation, external_pipe, fast_copy, fast_recycle, fileops, folder_visit, fonts, hotkey, http,
-    icon_overlays, icons, jumplist, long_path, menu, menu_parts, net, open_together, open_with,
-    openinfolder, optical, packaged, pdf, photo_viewer, picker, process, program_drop,
-    quick_access, recycle, redirection_guard, registry, run_command, shell_drop, shell_new,
-    shell_notify, takeover, taskbar_progress, text, to_explorer, tray, viewsite, virtual_desktop,
-    virtual_drop,
+    icons, jumplist, long_path, menu, menu_parts, net, open_together, open_with, openinfolder,
+    optical, packaged, pdf, photo_viewer, picker, process, program_drop, quick_access, recycle,
+    redirection_guard, registry, run_command, shell_drop, shell_new, shell_notify, takeover,
+    taskbar_progress, text, to_explorer, tray, viewsite, virtual_desktop, virtual_drop,
 };
 #[cfg(test)]
 pub(crate) use arke_platform::windows::{long_tempdir, set_file_times};
@@ -2075,16 +2074,6 @@ impl Shell for WinShell {
     ) -> Option<arke_core::thumbs::Thumbnail> {
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::platform::windows::icons::resource_icon(path, index, px)
-    }
-
-    fn icon_overlay(
-        &self,
-        path: &Path,
-        attributes: u32,
-        px: u32,
-    ) -> Option<arke_core::thumbs::IconOverlay> {
-        debug_assert!(!arke_core::fs::is_ui_thread());
-        crate::shell_host::icon_overlay(path, attributes, px)
     }
 
     fn shell_menu(
